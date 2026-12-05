@@ -491,6 +491,73 @@
                 ]
             },
             {
+                "syscall": "socket",
+                "comment": "Used by the Vortex relay to create a TCP socket for a Connect or a Listen",
+                "args": [
+                    {
+                        "index": 0,
+                        "type": "dword",
+                        "op": "eq",
+                        "val": 2,
+                        "comment": "libc::AF_INET"
+                    },
+                    {
+                        "index": 1,
+                        "type": "dword",
+                        "op": "eq",
+                        "val": 524289,
+                        "comment": "libc::SOCK_STREAM | libc::SOCK_CLOEXEC"
+                    },
+                    {
+                        "index": 2,
+                        "type": "dword",
+                        "op": "eq",
+                        "val": 0
+                    }
+                ]
+            },
+            {
+                "syscall": "setsockopt",
+                "comment": "Used by the Vortex relay's Listen: the standard library sets SO_REUSEADDR on a listener",
+                "args": [
+                    {
+                        "index": 1,
+                        "type": "dword",
+                        "op": "eq",
+                        "val": 1,
+                        "comment": "libc::SOL_SOCKET"
+                    },
+                    {
+                        "index": 2,
+                        "type": "dword",
+                        "op": "eq",
+                        "val": 2,
+                        "comment": "libc::SO_REUSEADDR"
+                    }
+                ]
+            },
+            {
+                "syscall": "bind",
+                "comment": "Used by the Vortex relay's Listen"
+            },
+            {
+                "syscall": "listen",
+                "comment": "Used by the Vortex relay's Listen"
+            },
+            {
+                "syscall": "shutdown",
+                "comment": "Used by the Vortex relay to end what waits on a socket, at a Close or a deadline",
+                "args": [
+                    {
+                        "index": 1,
+                        "type": "dword",
+                        "op": "eq",
+                        "val": 2,
+                        "comment": "libc::SHUT_RDWR"
+                    }
+                ]
+            },
+            {
                 "syscall": "sendto",
                 "comment": "Rust std uses it to write to unix socket"
             },
