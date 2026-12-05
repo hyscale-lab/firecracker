@@ -169,6 +169,8 @@ impl Relay {
             .flat_map(|conn| conn.waiting.iter().flatten())
             .filter(|waiting| !waiting.expired)
             .map(|waiting| waiting.deadline)
+            // The operation that a rate limiter holds: `drain` ends it.
+            .chain(self.stalled.map(|(_, deadline)| deadline))
             .min();
         if next != self.armed {
             if let Some(deadline) = next {

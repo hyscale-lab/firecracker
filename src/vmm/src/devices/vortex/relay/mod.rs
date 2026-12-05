@@ -176,6 +176,13 @@ impl Relay {
                 return;
             }
             let (request, deadline) = match self.stalled.take() {
+                // No endpoint waits past its deadline, a rate limiter's hold
+                // included. Nothing of the operation was started, so its
+                // connection is as it was.
+                Some((request, deadline)) if deadline <= Instant::now() => {
+                    self.answer(request.tag, Err((Status::Timeout, 0)));
+                    continue;
+                }
                 Some(stalled) => stalled,
                 None => match self.rings.take(Ring::Sub) {
                     // Check on guest data: an opcode that is none of ours.
