@@ -4,6 +4,7 @@
 use std::fmt::{self, Debug};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use event_manager::SubscriberOps;
 use serde_json::Value;
 use utils::time::{ClockType, get_time_us};
 
@@ -17,6 +18,7 @@ use crate::device_manager::pci_mngr::PciManagerError;
 use crate::devices::virtio::balloon::device::{HintingStatus, StartHintingCmd};
 use crate::devices::virtio::device::VirtioDeviceId;
 use crate::devices::virtio::mem::VirtioMemStatus;
+use crate::devices::vortex::relay::{Relay, RelayError};
 use crate::logger::{LoggerConfig, info, warn, *};
 use crate::mmds::data_store::{self, Mmds, MmdsDatastoreError};
 use crate::persist::{CreateSnapshotError, RestoreFromSnapshotError, VmInfo};
@@ -44,7 +46,9 @@ use crate::vmm_config::net::{
 use crate::vmm_config::pmem::{PmemConfig, PmemConfigError, PmemDeviceUpdateConfig};
 use crate::vmm_config::serial::SerialConfig;
 use crate::vmm_config::snapshot::{CreateSnapshotParams, LoadSnapshotParams, SnapshotType};
-use crate::vmm_config::vortex::{VortexBindConfig, VortexConfig, VortexConfigError};
+use crate::vmm_config::vortex::{
+    VortexBindConfig, VortexConfig, VortexConfigError, VortexRelayConfig,
+};
 use crate::vmm_config::vsock::{VsockConfigError, VsockDeviceConfig};
 use crate::vmm_config::{self, RateLimiterUpdate};
 
@@ -164,6 +168,9 @@ pub enum VmmAction {
     /// Bind a Vortex channel endpoint to memory objects and events, in place of the ones it was
     /// bound to. Before boot the binding takes effect when the microVM starts.
     BindVortexDevice(VortexBindConfig),
+    /// Create the Vortex relay of this process. This action can only be called after the
+    /// microVM has booted or was restored, and once.
+    CreateVortexRelay(VortexRelayConfig),
 }
 
 /// Wrapper for all errors associated with VMM actions.
@@ -219,6 +226,8 @@ pub enum VmmActionError {
     StartMicrovm(#[from] StartMicrovmError),
     /// Vortex endpoint error: {0}
     VortexConfig(#[from] VortexConfigError),
+    /// Vortex relay error: {0}
+    VortexRelay(#[from] RelayError),
     /// Vsock config error: {0}
     VsockConfig(#[from] VsockConfigError),
     /// Enclave config error: {0}
@@ -552,6 +561,7 @@ impl<'a> PrebootApiController<'a> {
             | StartFreePageHinting(_)
             | GetFreePageHintingStatus
             | StopFreePageHinting
+            | CreateVortexRelay(_)
             | HotUnplugDevice(_) => Err(VmmActionError::OperationNotSupportedPreBoot),
             #[cfg(target_arch = "x86_64")]
             SendCtrlAltDel => Err(VmmActionError::OperationNotSupportedPreBoot),
@@ -749,6 +759,8 @@ impl<'a> PrebootApiController<'a> {
 #[derive(Debug)]
 pub struct RuntimeApiController {
     vmm: Arc<Mutex<Vmm>>,
+    /// A process has at most one Vortex relay, which lives as long as the process.
+    has_vortex_relay: bool,
 }
 
 impl RuntimeApiController {
@@ -919,6 +931,16 @@ impl RuntimeApiController {
                 vmm.device_manager.bind_vortex_device(&bind)?;
                 Ok(VmmData::Empty)
             }
+            // On this thread, the VMM thread, which also runs the relay.
+            CreateVortexRelay(config) => {
+                if self.has_vortex_relay {
+                    return Err(RelayError::Exists.into());
+                }
+                let relay = Relay::new(&config)?;
+                event_manager.add_subscriber(Arc::new(Mutex::new(relay)));
+                self.has_vortex_relay = true;
+                Ok(VmmData::Empty)
+            }
             // Operations not allowed post-boot.
             ConfigureBootSource(_)
             | ConfigureLogger(_)
@@ -940,7 +962,10 @@ impl RuntimeApiController {
 
     /// Creates a new `RuntimeApiController`.
     pub fn new(vmm: Arc<Mutex<Vmm>>) -> Self {
-        Self { vmm }
+        Self {
+            vmm,
+            has_vortex_relay: false,
+        }
     }
 
     /// Pauses the microVM by pausing the vCPUs.

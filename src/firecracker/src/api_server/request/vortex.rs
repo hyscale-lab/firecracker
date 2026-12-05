@@ -2,7 +2,7 @@
 
 use serde::de::DeserializeOwned;
 use vmm::rpc_interface::VmmAction;
-use vmm::vmm_config::vortex::{VortexBindConfig, VortexConfig};
+use vmm::vmm_config::vortex::{VortexBindConfig, VortexConfig, VortexRelayConfig};
 
 use super::super::parsed_request::{ParsedRequest, RequestError, checked_id};
 use super::{Body, StatusCode};
@@ -25,6 +25,14 @@ pub(crate) fn parse_patch_vortex(
 ) -> Result<ParsedRequest, RequestError> {
     let bind = parse(body, id_from_path, |bind: &VortexBindConfig| &bind.id)?;
     Ok(ParsedRequest::new_sync(VmmAction::BindVortexDevice(bind)))
+}
+
+/// `PUT /vortex-relay`: creates the relay of this process.
+pub(crate) fn parse_put_vortex_relay(body: &Body) -> Result<ParsedRequest, RequestError> {
+    let config = serde_json::from_slice::<VortexRelayConfig>(body.raw())?;
+    Ok(ParsedRequest::new_sync(VmmAction::CreateVortexRelay(
+        config,
+    )))
 }
 
 /// Parses a body that names its endpoint, which must be the one in the path.

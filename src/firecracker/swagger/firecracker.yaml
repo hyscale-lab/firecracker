@@ -987,6 +987,37 @@ paths:
           schema:
             $ref: "#/definitions/Error"
 
+  /vortex-relay:
+    put:
+      summary: Creates the Vortex relay of this process. Post-boot only, once.
+      description:
+        Creates the relay, which opens TCP sockets for the guest and moves bytes between
+        them and a wire buffer. Connects to a Unix socket and receives, in one message, the
+        five objects of the guest's channel endpoint, crosswise, in this order. The relay's
+        control region, the guest's control region and the wire buffer, each a memory
+        object; the event that wakes the relay, which is the endpoint's doorbell event;
+        the event that wakes the guest, which is the endpoint's wakeup event. The relay
+        lives as long as the process and is not part of a snapshot.
+      operationId: putVortexRelay
+      parameters:
+        - name: body
+          in: body
+          description: Relay properties
+          required: true
+          schema:
+            $ref: "#/definitions/VortexRelay"
+      responses:
+        204:
+          description: Relay created
+        400:
+          description: Relay cannot be created due to bad input
+          schema:
+            $ref: "#/definitions/Error"
+        default:
+          description: Internal server error.
+          schema:
+            $ref: "#/definitions/Error"
+
   /vsock:
     put:
       summary: Creates/updates a vsock device. Pre-boot only.
@@ -2191,6 +2222,37 @@ definitions:
         type: string
         description:
           Path of the Unix socket, as Firecracker sees it. A process must be listening on it.
+
+  VortexRelay:
+    type: object
+    description:
+      Defines the Vortex relay of a process.
+    required:
+      - socket_path
+      - ring_len
+      - connections
+    properties:
+      socket_path:
+        type: string
+        description:
+          Path of the Unix socket, as Firecracker sees it. A process must be listening on it.
+      ring_len:
+        type: integer
+        description:
+          Descriptors per ring of the channel. A power of two whose rings fit the control
+          regions.
+      connections:
+        type: integer
+        minimum: 1
+        maximum: 1024
+        description:
+          The most connections and listeners that the guest may have open at once.
+      send_rate_limiter:
+        $ref: "#/definitions/RateLimiter"
+        description: Limits the bytes and the operations of sends.
+      receive_rate_limiter:
+        $ref: "#/definitions/RateLimiter"
+        description: Limits the bytes and the operations of receives.
 
   Vsock:
     type: object
