@@ -402,3 +402,109 @@ fn test_read() {
     // Verify the result.
     assert_eq!(buf, &init_contents[..]);
 }
+
+/// The socket operations, on a ring made as the Vortex relay makes its own:
+/// restricted to fixed files, with a table that starts empty and is filled
+/// one slot at a time.
+#[test]
+fn test_sockets() {
+    use std::net::{Ipv4Addr, TcpListener};
+    use std::os::fd::{FromRawFd, OwnedFd};
+
+    const LISTENER: u32 = 0;
+    const CLIENT: u32 = 1;
+    const SERVER: u32 = 2;
+
+    let mut ring = IoUring::with_fixed_fds(
+        NUM_ENTRIES,
+        vec![-1; 3],
+        vec![
+            Restriction::RequireFixedFds,
+            Restriction::AllowFilesUpdate,
+            Restriction::AllowOpCode(OpCode::Connect),
+            Restriction::AllowOpCode(OpCode::Accept),
+            Restriction::AllowOpCode(OpCode::Send),
+            Restriction::AllowOpCode(OpCode::Recv),
+        ],
+        None,
+    )
+    .unwrap();
+    // Runs what was pushed and returns the results by user data.
+    let run = |ring: &mut IoUring<usize>, results: &mut [Option<std::io::Result<u32>>]| {
+        ring.submit_and_wait_all().unwrap();
+        while let Some(cqe) = ring.pop().unwrap() {
+            let result = cqe.result();
+            results[cqe.user_data()] = Some(result);
+        }
+    };
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let addr = libc::sockaddr_in {
+        sin_family: libc::AF_INET as libc::sa_family_t,
+        sin_port: listener.local_addr().unwrap().port().to_be(),
+        sin_addr: libc::in_addr {
+            s_addr: u32::from(Ipv4Addr::LOCALHOST).to_be(),
+        },
+        sin_zero: [0; 8],
+    };
+    // SAFETY: socket() takes no pointers, and returns a descriptor that
+    // nothing else owns.
+    let client = unsafe { OwnedFd::from_raw_fd(libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0)) };
+    ring.update_file(LISTENER, listener.as_raw_fd()).unwrap();
+    ring.update_file(CLIENT, client.as_raw_fd()).unwrap();
+    // A slot beyond the table is refused.
+    ring.update_file(3, client.as_raw_fd()).unwrap_err();
+
+    let mut results = [None, None];
+    ring.push(Operation::accept(LISTENER, 0)).unwrap();
+    ring.push(Operation::connect(
+        CLIENT,
+        std::ptr::from_ref(&addr) as usize,
+        size_of::<libc::sockaddr_in>() as u32,
+        1,
+    ))
+    .unwrap();
+    run(&mut ring, &mut results);
+    let [Some(Ok(accepted)), Some(Ok(0))] = results else {
+        panic!("accept and connect ended with {results:?}");
+    };
+    // An accept returns a descriptor of the process, not a slot of the table.
+    // SAFETY: the kernel returned it as new and open.
+    let server = unsafe { OwnedFd::from_raw_fd(i32::try_from(accepted).unwrap()) };
+    ring.update_file(SERVER, server.as_raw_fd()).unwrap();
+
+    let sent = *b"through the relay";
+    let mut received = [0u8; 17];
+    let mut results = [None, None];
+    ring.push(Operation::send(CLIENT, sent.as_ptr() as usize, 17, 0))
+        .unwrap();
+    ring.push(Operation::recv(
+        SERVER,
+        received.as_mut_ptr() as usize,
+        17,
+        1,
+    ))
+    .unwrap();
+    run(&mut ring, &mut results);
+    assert!(
+        matches!(results, [Some(Ok(17)), Some(Ok(17))]),
+        "{results:?}"
+    );
+    assert_eq!(received, sent);
+
+    // An emptied slot no longer names the socket.
+    ring.update_file(SERVER, -1).unwrap();
+    let mut results = [None];
+    ring.push(Operation::recv(
+        SERVER,
+        received.as_mut_ptr() as usize,
+        17,
+        0,
+    ))
+    .unwrap();
+    run(&mut ring, &mut results);
+    let [Some(Err(err))] = results else {
+        panic!("a receive on an empty slot ended with {results:?}");
+    };
+    assert_eq!(err.raw_os_error(), Some(-libc::EBADF));
+}
