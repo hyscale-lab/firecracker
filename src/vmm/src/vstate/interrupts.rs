@@ -72,6 +72,19 @@ impl MsixVector {
 
         Ok(())
     }
+
+    /// Makes the vector fire on `event_fd`, which the caller supplies, instead of on the
+    /// descriptor it had. If the vector is enabled, the irqfd moves to the new descriptor, and
+    /// KVM delivers an event that is already pending in it.
+    pub fn set_event_fd(&mut self, vmfd: &VmFd, event_fd: EventFd) -> Result<(), InterruptError> {
+        let enabled = self.enabled.load(Ordering::Acquire);
+        self.disable(vmfd)?;
+        self.event_fd = event_fd;
+        if enabled {
+            self.enable(vmfd)?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug)]
