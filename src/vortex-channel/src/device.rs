@@ -10,8 +10,8 @@ use std::os::fd::{IntoRawFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-use crate::endpoint::Wake;
 use crate::map::Region;
+use crate::rings::Wake;
 
 const IOC_DOORBELL: u32 = 0x5600; // _IO('V', 0)
 const IOC_SIZES: u32 = 0x8010_5601; // _IOR('V', 1, struct vortex_sizes)

@@ -16,6 +16,10 @@ pub struct Region {
     len: usize,
 }
 
+// SAFETY: the mapping belongs to the process, not to a thread, and the bytes
+// behind it are only ever copied in or out.
+unsafe impl Send for Region {}
+
 impl Region {
     /// Maps `len` bytes of `fd` from `offset`, read-only unless `writable`.
     pub fn map(fd: RawFd, offset: libc::off_t, len: usize, writable: bool) -> io::Result<Self> {
@@ -43,6 +47,12 @@ impl Region {
     /// Length of the mapping in bytes.
     pub fn size(&self) -> usize {
         self.len
+    }
+
+    /// Where the mapping starts, for a caller that hands a range of it to the
+    /// kernel. The caller keeps the range inside `size()`.
+    pub fn as_ptr(&self) -> *mut u8 {
+        self.ptr
     }
 
     /// Copies `out.len()` bytes at `offset` out of the region.
