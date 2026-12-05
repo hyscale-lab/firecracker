@@ -1,0 +1,16 @@
+#!/bin/sh
+# Init of a Vortex backend VM, named on the kernel command line as
+# init=/usr/sbin/overlay-init. The root drive is read-only and every clone of
+# the backend VM template shares it. This puts a RAM overlay over it and
+# starts the real init there, so a write to / stays in the VM's own memory
+# and never reaches the drive.
+set -e
+
+# /mnt is an empty directory of the root drive.
+mount -t tmpfs -o mode=0755 tmpfs /mnt
+mkdir /mnt/upper /mnt/work /mnt/root
+mount -t overlay -o lowerdir=/,upperdir=/mnt/upper,workdir=/mnt/work overlay /mnt/root
+# The root drive stays visible, read-only, at /rom.
+mkdir -p /mnt/root/rom
+pivot_root /mnt/root /mnt/root/rom
+exec /sbin/init "$@"
