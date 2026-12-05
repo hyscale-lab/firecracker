@@ -60,6 +60,9 @@ rm -vf /etc/systemd/system/timers.target.wants/*
 
 systemctl enable var-lib-systemd.mount
 
+# Vortex test tools: mounts the tools drive and starts its agent, if present.
+systemctl enable vortex-tools.service
+
 # disable Predictable Network Interface Names to keep ethN names
 # even with PCI enabled
 ln -s /dev/null /etc/systemd/network/99-default.link
