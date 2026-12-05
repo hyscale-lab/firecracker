@@ -9,10 +9,12 @@
 //! protocol. The peer is untrusted: everything read from its control region
 //! is copied out and checked before use.
 
+mod device;
 mod endpoint;
 mod layout;
 mod map;
 
+pub use device::Device;
 pub use endpoint::{Endpoint, Stats, Wake, ring_eventfd};
 pub use layout::{
     Ctrl, DESC_MORE, DESC_SIZE, Desc, PAYLOAD_LEN, RING_OFFSET, Ring, chunk_range, ctrl_len,

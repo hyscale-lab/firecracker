@@ -17,8 +17,8 @@ pub struct Region {
 }
 
 impl Region {
-    /// Maps the first `len` bytes of `fd`, read-only unless `writable`.
-    pub fn map(fd: RawFd, len: usize, writable: bool) -> io::Result<Self> {
+    /// Maps `len` bytes of `fd` from `offset`, read-only unless `writable`.
+    pub fn map(fd: RawFd, offset: libc::off_t, len: usize, writable: bool) -> io::Result<Self> {
         let prot = if writable {
             libc::PROT_READ | libc::PROT_WRITE
         } else {
@@ -26,7 +26,7 @@ impl Region {
         };
         // SAFETY: a new mapping at an address the kernel chooses does not
         // touch any memory this process already uses.
-        let ptr = unsafe { libc::mmap(ptr::null_mut(), len, prot, libc::MAP_SHARED, fd, 0) };
+        let ptr = unsafe { libc::mmap(ptr::null_mut(), len, prot, libc::MAP_SHARED, fd, offset) };
         if ptr == libc::MAP_FAILED {
             let err = io::Error::last_os_error();
             return Err(io::Error::new(

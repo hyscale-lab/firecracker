@@ -17,11 +17,12 @@ use crate::layout::{DESC_MORE, Desc, PAYLOAD_LEN, Ring, chunk_range, ring_count}
 use crate::map::{Control, Region};
 
 /// How an endpoint sleeps and how it wakes its peer. Between host processes
-/// both descriptors are eventfds and `ring` is [`ring_eventfd`].
+/// both descriptors are eventfds and `ring` is [`ring_eventfd`]. In a guest
+/// both are the channel device, see [`Device::open`](crate::Device::open).
 #[derive(Debug, Clone, Copy)]
 pub struct Wake {
-    /// Readable once the peer has rung its doorbell; a read of 8 bytes
-    /// clears it.
+    /// Readable once the peer has rung its doorbell. A read of 8 bytes
+    /// returns how often it rang and clears it, and does not block.
     pub wait_fd: RawFd,
     /// Passed to `ring`.
     pub doorbell_fd: RawFd,
@@ -50,6 +51,8 @@ pub struct Stats {
     pub spurious: u64,
     /// Doorbells rung. Never more than the peer's `sleeps`.
     pub doorbells: u64,
+    /// Doorbells received: the sum of the counts read from `Wake::wait_fd`.
+    pub wakeups: u64,
 }
 
 /// One end of a channel.
@@ -306,7 +309,7 @@ impl Endpoint {
             if !woken {
                 return Err(timed_out());
             }
-            clear(self.wake.wait_fd)?;
+            self.stats.wakeups += clear(self.wake.wait_fd)?;
             // Invariant: the ring is rechecked after the flag and the wait
             // descriptor are cleared. A peer that published while it still
             // saw this sleep's flag rings no second doorbell, and the read
@@ -349,8 +352,8 @@ fn poll_until(fd: RawFd, deadline: Instant) -> io::Result<bool> {
     }
 }
 
-/// Clears a readable wait descriptor.
-fn clear(fd: RawFd) -> io::Result<()> {
+/// Clears a readable wait descriptor and returns the count it held.
+fn clear(fd: RawFd) -> io::Result<u64> {
     let mut count = [0u8; 8];
     // SAFETY: `count` is 8 writable bytes for the whole call.
     if unsafe { libc::read(fd, count.as_mut_ptr().cast(), count.len()) } < 0 {
@@ -360,7 +363,7 @@ fn clear(fd: RawFd) -> io::Result<()> {
             return Err(context("clear the wait descriptor", err));
         }
     }
-    Ok(())
+    Ok(u64::from_ne_bytes(count))
 }
 
 fn timed_out() -> io::Error {
