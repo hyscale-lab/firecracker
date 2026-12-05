@@ -1712,6 +1712,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "vortex-channel"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "walkdir"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
