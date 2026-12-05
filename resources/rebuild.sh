@@ -147,6 +147,14 @@ function build_al_kernel {
         git apply ${patchset}/${KERNEL_VERSION}/*.patch
     done
 
+    # The Vortex channel driver, on 6.18 only: its source and the channel
+    # layout header go into drivers/misc, and the patch adds the Kconfig entry
+    # and the Makefile line. guest_configs/vortex.config turns it on.
+    if [ "$KERNEL_VERSION" = "6.18" ]; then
+        cp ../patch/vortex/vortex_channel.[ch] drivers/misc/
+        git apply ../patch/vortex/vortex_channel.patch
+    fi
+
     arch=$(uname -m)
     if [ "$arch" = "x86_64" ]; then
         format="elf"
@@ -241,6 +249,7 @@ function build_al_kernels {
     CI_CONFIG="$PWD/guest_configs/ci.config"
     NVME_CONFIG="$PWD/guest_configs/nvme.config"
     EFI_CONFIG="$PWD/guest_configs/efi.config"
+    VORTEX_CONFIG="$PWD/guest_configs/vortex.config"
 
     if [[ "$KERNEL_VERSION" == @(all|5.10) ]]; then
         build_al_kernel $PWD/guest_configs/microvm-kernel-ci-$ARCH-5.10.config "$CI_CONFIG" "$NVME_CONFIG" "$EFI_CONFIG"
@@ -252,7 +261,7 @@ function build_al_kernels {
         build_al_kernel $PWD/guest_configs/microvm-kernel-ci-$ARCH-6.1.config "$CI_CONFIG" "$NVME_CONFIG" "$EFI_CONFIG"
     fi
     if [[ "$KERNEL_VERSION" == @(all|6.18) ]]; then
-        build_al_kernel $PWD/guest_configs/microvm-kernel-ci-$ARCH-6.18.config "$CI_CONFIG" "$NVME_CONFIG" "$EFI_CONFIG"
+        build_al_kernel $PWD/guest_configs/microvm-kernel-ci-$ARCH-6.18.config "$CI_CONFIG" "$NVME_CONFIG" "$EFI_CONFIG" "$VORTEX_CONFIG"
     fi
 
     # Build debug kernels
@@ -269,7 +278,7 @@ function build_al_kernels {
         vmlinux_split_debuginfo $OUTPUT_DIR/vmlinux-6.1.*
     fi
     if [[ "$KERNEL_VERSION" == @(all|6.18) ]]; then
-        build_al_kernel "$PWD/guest_configs/microvm-kernel-ci-$ARCH-6.18.config" "$CI_CONFIG" "$NVME_CONFIG" "$EFI_CONFIG" "$FTRACE_CONFIG" "$DEBUG_CONFIG"
+        build_al_kernel "$PWD/guest_configs/microvm-kernel-ci-$ARCH-6.18.config" "$CI_CONFIG" "$NVME_CONFIG" "$EFI_CONFIG" "$VORTEX_CONFIG" "$FTRACE_CONFIG" "$DEBUG_CONFIG"
         vmlinux_split_debuginfo $OUTPUT_DIR/vmlinux-6.18.*
     fi
 }

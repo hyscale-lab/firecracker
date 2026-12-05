@@ -1,0 +1,22 @@
+Add the Vortex channel endpoint driver to drivers/misc. rebuild.sh copies
+vortex_channel.c and vortex_channel.h next to this patch into drivers/misc.
+
+--- a/drivers/misc/Kconfig
++++ b/drivers/misc/Kconfig
+@@ -661,2 +661,10 @@
+ 
++config VORTEX_CHANNEL
++	bool "Vortex channel endpoint"
++	depends on PCI_MSI && 64BIT
++	help
++	  A character device per Vortex channel device of Firecracker. It
++	  gives a program the regions of a shared-memory channel, wakeups
++	  from the peer and a doorbell.
++
+ source "drivers/misc/c2port/Kconfig"
+--- a/drivers/misc/Makefile
++++ b/drivers/misc/Makefile
+@@ -38,2 +38,3 @@
+ obj-$(CONFIG_C2PORT)		+= c2port/
++obj-$(CONFIG_VORTEX_CHANNEL)	+= vortex_channel.o
+ obj-$(CONFIG_HMC6352)		+= hmc6352.o

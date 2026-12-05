@@ -17,6 +17,7 @@
 #ifndef VORTEX_CHANNEL_H
 #define VORTEX_CHANNEL_H
 
+#include <linux/ioctl.h>
 #include <linux/types.h>
 #ifdef __KERNEL__
 #include <linux/stddef.h>
@@ -66,5 +67,47 @@ _Static_assert(offsetof(struct vortex_ctrl, sub_tail) == 0, "ctrl.sub_tail");
 _Static_assert(offsetof(struct vortex_ctrl, comp_tail) == 4, "ctrl.comp_tail");
 _Static_assert(offsetof(struct vortex_ctrl, sleeping) == 8, "ctrl.sleeping");
 _Static_assert(sizeof(struct vortex_ctrl) <= VORTEX_RING_OFFSET, "ctrl size");
+
+/*
+ * The channel device, one per endpoint: a PCI device of Firecracker, driven
+ * by vortex_channel.c. src/vmm/src/devices/vortex/mod.rs has the same
+ * numbers. The device never moves its BARs.
+ *
+ *	BAR 0	registers below, MSI-X table and pending bits; trapped
+ *	BAR 2	the endpoint's control region and, right after it, the
+ *		peer's, which the guest cannot write
+ *	BAR 4	the shared region: the data area, or a wire buffer
+ */
+#define VORTEX_PCI_VENDOR	0x1234
+#define VORTEX_PCI_DEVICE	0x5658
+
+#define VORTEX_BAR_REGS		0
+#define VORTEX_BAR_CTRL		2
+#define VORTEX_BAR_SHARED	4
+
+#define VORTEX_REG_CTRL_SIZE	0x00	/* u64, read-only: bytes of one control region */
+#define VORTEX_REG_SHARED_SIZE	0x08	/* u64, read-only: bytes of the shared region */
+#define VORTEX_REG_DOORBELL	0x10	/* u32, write-only: any write wakes the peer */
+#define VORTEX_REG_ID		0x40	/* read-only: the endpoint's id, NUL padded */
+#define VORTEX_ID_LEN		64	/* including at least one NUL */
+
+/*
+ * Driver interface: one character device per endpoint, /dev/vortex-<id>.
+ * poll() reports it readable once the peer has rung its doorbell; a read of
+ * 8 bytes returns the number of doorbells since the last read and clears it.
+ */
+struct vortex_sizes {
+	__u64 ctrl;	/* bytes of one control region */
+	__u64 shared;	/* bytes of the shared region */
+};
+
+#define VORTEX_IOC_DOORBELL	_IO('V', 0)	/* wake the peer */
+#define VORTEX_IOC_SIZES	_IOR('V', 1, struct vortex_sizes)
+
+/* mmap() offset of a region: its number shifted by VORTEX_MAP_SHIFT. */
+#define VORTEX_MAP_SHIFT	40
+#define VORTEX_MAP_OWN		0	/* the endpoint's control region */
+#define VORTEX_MAP_PEER		1	/* the peer's; PROT_WRITE is refused */
+#define VORTEX_MAP_SHARED	2	/* the shared region */
 
 #endif /* VORTEX_CHANNEL_H */
