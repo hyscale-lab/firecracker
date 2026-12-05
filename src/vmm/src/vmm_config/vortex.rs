@@ -24,6 +24,24 @@ pub struct VortexConfig {
     pub shared_size: u64,
 }
 
+impl VortexConfig {
+    /// Checks the id and the sizes, whether they come from the API or from a
+    /// snapshot.
+    pub fn check(&self) -> Result<(), VortexConfigError> {
+        if self.id.len() >= ID_LEN {
+            return Err(VortexConfigError::IdTooLong);
+        }
+        let page = host_page_size() as u64;
+        if [self.ctrl_size, self.shared_size]
+            .iter()
+            .any(|size| *size == 0 || size % page != 0 || *size > MAX_REGION_SIZE)
+        {
+            return Err(VortexConfigError::InvalidSize);
+        }
+        Ok(())
+    }
+}
+
 /// Binds an endpoint to the objects that the listener on `socket_path` sends:
 /// one message with five descriptors, in the order of [`Objects`].
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -60,16 +78,7 @@ impl VortexBuilder {
     /// Adds an endpoint. One with the same id is replaced and loses its
     /// binding.
     pub fn insert(&mut self, config: VortexConfig) -> Result<(), VortexConfigError> {
-        if config.id.len() >= ID_LEN {
-            return Err(VortexConfigError::IdTooLong);
-        }
-        let page = host_page_size() as u64;
-        if [config.ctrl_size, config.shared_size]
-            .iter()
-            .any(|size| *size == 0 || size % page != 0 || *size > MAX_REGION_SIZE)
-        {
-            return Err(VortexConfigError::InvalidSize);
-        }
+        config.check()?;
         self.endpoints.retain(|(c, _)| c.id != config.id);
         self.endpoints.push((config, None));
         Ok(())

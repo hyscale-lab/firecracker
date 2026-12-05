@@ -32,6 +32,7 @@ use crate::devices::virtio::vsock::persist::{
     VsockConstructorArgs, VsockState, VsockUdsConstructorArgs,
 };
 use crate::devices::virtio::vsock::{Vsock, VsockUnixBackend};
+use crate::devices::vortex::persist::VortexState;
 use crate::devices::vortex::{REGS_BAR_SIZE, VortexDevice, VortexError};
 use crate::logger::{debug, warn};
 use crate::pci::PciSBDF;
@@ -97,9 +98,21 @@ impl PciDevices {
         config: VortexConfig,
     ) -> Result<Arc<Mutex<VortexDevice>>, PciManagerError> {
         let sbdf = self.pci_segment.next_device_sbdf()?;
-        let id = config.id.clone();
         let device = VortexDevice::new(vm, config, sbdf)?;
-        let regs_addr = device.regs_addr();
+        self.add_vortex_device(vm, device)
+    }
+
+    /// Puts a new or restored endpoint on the two buses.
+    fn add_vortex_device(
+        &mut self,
+        vm: &KvmVm,
+        device: VortexDevice,
+    ) -> Result<Arc<Mutex<VortexDevice>>, PciManagerError> {
+        let (id, sbdf, regs_addr) = (
+            device.config().id.clone(),
+            device.sbdf(),
+            device.regs_addr(),
+        );
         let device = Arc::new(Mutex::new(device));
         self.pci_segment
             .pci_bus
@@ -367,6 +380,8 @@ pub struct PciDevicesState {
     pub pmem_devices: Vec<VirtioDeviceState<PmemState>>,
     /// Memory device state.
     pub memory_device: Option<VirtioDeviceState<VirtioMemState>>,
+    /// Vortex channel endpoint states, without their bindings.
+    pub vortex_devices: Vec<VortexState>,
 }
 
 pub struct PciDevicesConstructorArgs<'a> {
@@ -529,6 +544,12 @@ impl<'a> Persist<'a> for PciDevices {
                 }
             }
         }
+
+        state.vortex_devices = self
+            .vortex_devices
+            .values()
+            .map(|device| device.lock().expect("Poisoned lock").save())
+            .collect();
 
         state
     }
@@ -719,11 +740,18 @@ impl<'a> Persist<'a> for PciDevices {
             )?
         }
 
+        // The endpoints come back unbound: the manager binds each to new objects before it
+        // resumes the VM.
+        for vortex_state in &state.vortex_devices {
+            let device = VortexDevice::restore(constructor_args.vm.clone(), vortex_state)?;
+            pci_devices.add_vortex_device(constructor_args.vm, device)?;
+        }
+
         // After PCI devices are restored, we must set up the GSI routes (one KVM_SET_GSI_ROUTING call for all vectors),
         // and enable all unmasked vectors (one kvm_irqfd call per vector).
         // Ordering: routing must be set before IRQFDs to avoid kernel panics on
         // older AMD/SVM hosts (see kernel commit a80ced6ea514).
-        if !pci_devices.virtio_devices.is_empty() {
+        if !pci_devices.virtio_devices.is_empty() || !pci_devices.vortex_devices.is_empty() {
             constructor_args
                 .vm
                 .set_gsi_routes()
@@ -732,6 +760,12 @@ impl<'a> Persist<'a> for PciDevices {
             for pci_device in pci_devices.virtio_devices.values() {
                 let dev = pci_device.lock().expect("Poisoned lock");
                 dev.enable_unmasked_vectors()
+                    .map_err(PciManagerError::from)?;
+            }
+            for device in pci_devices.vortex_devices.values() {
+                let device = device.lock().expect("Poisoned lock");
+                device
+                    .enable_unmasked_vectors()
                     .map_err(PciManagerError::from)?;
             }
         }

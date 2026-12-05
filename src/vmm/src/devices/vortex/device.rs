@@ -26,7 +26,7 @@ use crate::vstate::vm::KvmVm;
 
 /// What a bound endpoint holds in this process.
 #[derive(Debug)]
-struct Bound {
+pub(super) struct Bound {
     /// The host side of the memory slots: own control region, peer control
     /// region, shared region.
     maps: [Mapping; 3],
@@ -36,26 +36,26 @@ struct Bound {
     doorbell: EventFd,
 }
 
-/// One channel endpoint.
+/// One channel endpoint. `persist.rs` saves and restores the fields.
 #[derive(Debug)]
 pub struct VortexDevice {
-    config: VortexConfig,
-    vm: Arc<KvmVm>,
-    configuration: PciConfiguration,
-    bars: Bars,
-    msix: MsixConfig,
+    pub(super) config: VortexConfig,
+    pub(super) vm: Arc<KvmVm>,
+    pub(super) configuration: PciConfiguration,
+    pub(super) bars: Bars,
+    pub(super) msix: MsixConfig,
     /// Byte offset of the MSI-X capability in the configuration space.
-    msix_cap: u16,
+    pub(super) msix_cap: u16,
     /// The registers. The guest cannot change any of them.
-    regs: [u8; REGS_LEN],
+    pub(super) regs: [u8; REGS_LEN],
     /// Guest address of each BAR. Invariant: they never change after `new`
     /// (see `write_config_register`), so a binding made at any time uses them.
-    regs_addr: u64,
-    ctrl_addr: u64,
-    shared_addr: u64,
+    pub(super) regs_addr: u64,
+    pub(super) ctrl_addr: u64,
+    pub(super) shared_addr: u64,
     /// The first of three KVM slot numbers, used again by every binding.
-    slot: u32,
-    bound: Option<Bound>,
+    pub(super) slot: u32,
+    pub(super) bound: Option<Bound>,
 }
 
 impl VortexDevice {
@@ -105,18 +105,13 @@ impl VortexDevice {
             MSIX_PBA_OFFSET,
         ));
 
-        let mut regs = [0; REGS_LEN];
-        regs[REG_CTRL_SIZE..][..8].copy_from_slice(&config.ctrl_size.to_le_bytes());
-        regs[REG_SHARED_SIZE..][..8].copy_from_slice(&config.shared_size.to_le_bytes());
-        regs[REG_ID..][..config.id.len()].copy_from_slice(config.id.as_bytes());
-
         Ok(Self {
             vm: vm.clone(),
             configuration,
             bars,
             msix: MsixConfig::new(Arc::new(vectors), sbdf),
             msix_cap: msix_cap.into(),
-            regs,
+            regs: registers(&config),
             regs_addr,
             ctrl_addr,
             shared_addr,
@@ -134,6 +129,19 @@ impl VortexDevice {
     /// Guest address of BAR 0, the only BAR this process emulates.
     pub fn regs_addr(&self) -> u64 {
         self.regs_addr
+    }
+
+    /// The endpoint's place on the PCI bus.
+    pub fn sbdf(&self) -> PciSBDF {
+        self.msix.sbdf
+    }
+
+    /// Registers the irqfd of the vector if the restored MSI-X state has it
+    /// unmasked. Must run after the VM's GSI routes are set.
+    pub fn enable_unmasked_vectors(&self) -> Result<(), VortexError> {
+        self.msix
+            .enable_unmasked_vectors()
+            .map_err(VortexError::Interrupt)
     }
 
     /// Binds the endpoint to `objects`, in place of what it was bound to.
@@ -256,6 +264,15 @@ impl VortexDevice {
     fn doorbell_addr(&self) -> IoEventAddress {
         IoEventAddress::Mmio(self.regs_addr + REG_DOORBELL)
     }
+}
+
+/// The registers of an endpoint. `config` was checked: its id fits.
+pub(super) fn registers(config: &VortexConfig) -> [u8; REGS_LEN] {
+    let mut regs = [0; REGS_LEN];
+    regs[REG_CTRL_SIZE..][..8].copy_from_slice(&config.ctrl_size.to_le_bytes());
+    regs[REG_SHARED_SIZE..][..8].copy_from_slice(&config.shared_size.to_le_bytes());
+    regs[REG_ID..][..config.id.len()].copy_from_slice(config.id.as_bytes());
+    regs
 }
 
 /// Sets KVM memory slot `slot`. A size of zero deletes it.

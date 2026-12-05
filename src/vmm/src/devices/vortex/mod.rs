@@ -15,16 +15,19 @@
 //! and the wakeup event as the irqfd of the one MSI-X vector. After that a
 //! doorbell or an interrupt does not pass through this process. An endpoint
 //! that is not bound has no memory slots, and its guest must not use it.
+//! A snapshot holds the endpoint without its binding, see [`persist`].
 //!
 //! The constants are the Rust side of the device section of
 //! `resources/patch/vortex/vortex_channel.h`; change them together.
 
 mod device;
 mod objects;
+pub mod persist;
 
 pub use device::VortexDevice;
 pub use objects::Objects;
 
+use crate::pci::configuration::PciConfigurationError;
 use crate::vstate::interrupts::InterruptError;
 use crate::vstate::vm::VmError;
 
@@ -71,4 +74,8 @@ pub enum VortexError {
     Doorbell(kvm_ioctls::Error),
     /// Cannot set up the interrupt: {0}
     Interrupt(InterruptError),
+    /// Invalid PCI configuration state: {0}
+    Configuration(PciConfigurationError),
+    /// The state has {0} MSI-X vectors, an endpoint has one
+    Vectors(usize),
 }

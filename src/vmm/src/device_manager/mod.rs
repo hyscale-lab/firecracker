@@ -739,6 +739,8 @@ pub enum DevicePersistError {
     Pmem(#[from] PmemPersistError),
     /// virtio-mem: {0}
     VirtioMem(#[from] VirtioMemPersistError),
+    /// Vortex endpoint: {0}
+    Vortex(#[from] VortexConfigError),
     /// Could not activate device: {0}
     DeviceActivation(#[from] ActivateError),
     /// Resource allocator error: {0}
