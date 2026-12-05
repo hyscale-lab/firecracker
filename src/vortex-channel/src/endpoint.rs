@@ -182,6 +182,11 @@ impl Endpoint {
     ) -> io::Result<[u8; PAYLOAD_LEN]> {
         body.clear();
         loop {
+            // Check on peer data: a peer that always has a submission ready
+            // keeps us out of `wait`, so the deadline is checked per chunk.
+            if Instant::now() >= deadline {
+                return Err(timed_out());
+            }
             let Some(desc) = self.peek(Ring::Sub, self.own.ring_len())? else {
                 self.wait(Ring::Sub, deadline)?;
                 continue;
@@ -299,10 +304,7 @@ impl Endpoint {
                 return Ok(());
             }
             if !woken {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "peer did not answer before the deadline",
-                ));
+                return Err(timed_out());
             }
             clear(self.wake.wait_fd)?;
             // Invariant: the ring is rechecked after the flag and the wait
@@ -321,6 +323,11 @@ impl Endpoint {
 fn poll_until(fd: RawFd, deadline: Instant) -> io::Result<bool> {
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
+        // Checked before the descriptor: a peer that keeps it readable must
+        // not keep us past the deadline.
+        if left.is_zero() {
+            return Ok(false);
+        }
         // Rounded up, so that poll does not return just before the deadline.
         let ms = i32::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(i32::MAX);
         let mut pfd = libc::pollfd {
@@ -330,7 +337,6 @@ fn poll_until(fd: RawFd, deadline: Instant) -> io::Result<bool> {
         };
         // SAFETY: `pfd` is one valid pollfd for the whole call.
         match unsafe { libc::poll(&mut pfd, 1, ms) } {
-            0 if Instant::now() >= deadline => return Ok(false),
             0 => {}
             n if n > 0 => return Ok(true),
             _ => {
@@ -355,6 +361,13 @@ fn clear(fd: RawFd) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+fn timed_out() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::TimedOut,
+        "peer did not answer before the deadline",
+    )
 }
 
 fn invalid(msg: String) -> io::Error {
