@@ -17,12 +17,16 @@
 //! that is not bound has no memory slots, and its guest must not use it.
 //! A snapshot holds the endpoint without its binding, see [`persist`].
 //!
+//! [`relay`] is not a device of the guest. It is the peer of a backend VM's
+//! channel 2 endpoint, in the backend VM's own process.
+//!
 //! The constants are the Rust side of the device section of
 //! `resources/patch/vortex/vortex_channel.h`; change them together.
 
 mod device;
 mod objects;
 pub mod persist;
+pub mod relay;
 
 pub use device::VortexDevice;
 pub use objects::Objects;

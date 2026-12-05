@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::RateLimiterConfig;
 use crate::arch::host_page_size;
 use crate::devices::vortex::{ID_LEN, Objects, VortexError};
 
@@ -51,6 +52,26 @@ pub struct VortexBindConfig {
     pub id: String,
     /// Path of the Unix socket, as this process sees it.
     pub socket_path: String,
+}
+
+/// Creates the relay of this process: `PUT /vortex-relay`, while a VM runs or
+/// is paused. The listener on `socket_path` sends the five objects of channel
+/// 2 as it does for an endpoint, in the order of [`Objects`], seen from the
+/// relay: its own control region, the guest's, the wire buffer, the event
+/// that wakes the relay, the event that wakes the guest.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VortexRelayConfig {
+    /// Path of the Unix socket, as this process sees it.
+    pub socket_path: String,
+    /// Descriptors per ring of channel 2, as the guest uses it.
+    pub ring_len: u32,
+    /// The most connections and listeners the guest may have open at once.
+    pub connections: u32,
+    /// Limits the bytes and the operations of sends.
+    pub send_rate_limiter: Option<RateLimiterConfig>,
+    /// Limits the bytes and the operations of receives.
+    pub receive_rate_limiter: Option<RateLimiterConfig>,
 }
 
 /// Errors of the Vortex endpoint configuration.

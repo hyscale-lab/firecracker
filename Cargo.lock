@@ -1696,6 +1696,7 @@ dependencies = [
  "vm-memory",
  "vm-superio",
  "vmm-sys-util",
+ "vortex-channel",
  "zerocopy",
 ]
 

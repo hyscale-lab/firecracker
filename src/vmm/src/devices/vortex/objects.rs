@@ -32,10 +32,32 @@ pub struct Objects {
 }
 
 impl Objects {
+    /// Receives the objects of an endpoint, and refuses memory objects that
+    /// are not of the sizes `config` declares.
+    pub fn receive(socket_path: &str, config: &VortexConfig) -> Result<Self, VortexError> {
+        let objects = Self::receive_from(socket_path)?;
+        // The slots and the size registers use the declared sizes, so an
+        // object of another size must not be mapped.
+        for (name, file, declared) in [
+            ("own control region", &objects.own, config.ctrl_size),
+            ("peer control region", &objects.peer, config.ctrl_size),
+            ("shared region", &objects.shared, config.shared_size),
+        ] {
+            let size = file
+                .metadata()
+                .map_err(|err| VortexError::Receive(socket_path.to_owned(), err))?
+                .len();
+            if size != declared {
+                return Err(VortexError::ObjectSize(name, size, declared));
+            }
+        }
+        Ok(objects)
+    }
+
     /// Connects to `socket_path` and receives the five descriptors, which the
     /// manager sends in one message as soon as it accepts. The manager made
     /// this API call and waits for its answer, so there is no timeout here.
-    pub fn receive(socket_path: &str, config: &VortexConfig) -> Result<Self, VortexError> {
+    pub fn receive_from(socket_path: &str) -> Result<Self, VortexError> {
         let failed = |err| VortexError::Receive(socket_path.to_owned(), err);
         let socket = UnixStream::connect(socket_path).map_err(failed)?;
         let mut byte = [0u8];
@@ -59,18 +81,6 @@ impl Objects {
             .try_into()
             .map_err(|files: Vec<File>| VortexError::Count(files.len()))?;
 
-        // The slots and the size registers use the declared sizes, so an
-        // object of another size must not be mapped.
-        for (name, file, declared) in [
-            ("own control region", &own, config.ctrl_size),
-            ("peer control region", &peer, config.ctrl_size),
-            ("shared region", &shared, config.shared_size),
-        ] {
-            let size = file.metadata().map_err(failed)?.len();
-            if size != declared {
-                return Err(VortexError::ObjectSize(name, size, declared));
-            }
-        }
         // SAFETY: each descriptor is open and owned by the `File` it is taken
         // from. If one is not an eventfd, KVM refuses it when it is bound.
         let event = |file: File| unsafe { EventFd::from_raw_fd(file.into_raw_fd()) };
