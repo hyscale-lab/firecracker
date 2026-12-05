@@ -21,6 +21,7 @@ use crate::pci::{PciClassCode, PciDevice, PciSBDF};
 use crate::utils::u64_to_usize;
 use crate::vmm_config::vortex::VortexConfig;
 use crate::vstate::bus::BusDevice;
+use crate::vstate::interrupts::InterruptError;
 use crate::vstate::vm::KvmVm;
 
 /// What a bound endpoint holds in this process.
@@ -209,7 +210,8 @@ impl VortexDevice {
         Ok(())
     }
 
-    /// Removes the doorbell and the memory slots, then the mappings.
+    /// Removes the doorbell and the memory slots, then the mappings, and
+    /// takes the MSI-X vector off the wakeup event.
     fn unbind(&mut self) {
         let Some(bound) = self.bound.take() else {
             return;
@@ -235,6 +237,19 @@ impl VortexDevice {
                 );
                 std::mem::forget(map);
             }
+        }
+        // The former peer still holds the wakeup event. The vector moves to
+        // an event that nobody else has, so that it cannot interrupt the
+        // guest any more.
+        let vectors = Arc::get_mut(&mut self.msix.vectors).expect("the vector group is not shared");
+        let moved = EventFd::new(libc::EFD_NONBLOCK)
+            .map_err(InterruptError::Io)
+            .and_then(|event| vectors.vectors[0].set_event_fd(self.vm.fd(), event));
+        if let Err(err) = moved {
+            error!(
+                "vortex {}: the vector stays on the wakeup event of the former peer: {err}",
+                self.config.id
+            );
         }
     }
 
