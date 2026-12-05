@@ -922,6 +922,71 @@ paths:
           schema:
             $ref: "#/definitions/Error"
 
+  /vortex/{id}:
+    put:
+      summary: Declares a Vortex channel endpoint. Pre-boot only.
+      description:
+        Declares a channel endpoint with the ID specified by the id parameter, and the sizes
+        of its regions. An endpoint with that ID is replaced and loses its binding.
+        Needs the PCI transport.
+      operationId: putGuestVortexByID
+      parameters:
+        - name: id
+          in: path
+          description: The id of the channel endpoint
+          required: true
+          type: string
+        - name: body
+          in: body
+          description: Channel endpoint properties
+          required: true
+          schema:
+            $ref: "#/definitions/Vortex"
+      responses:
+        204:
+          description: Channel endpoint declared
+        400:
+          description: Channel endpoint cannot be declared due to bad input
+          schema:
+            $ref: "#/definitions/Error"
+        default:
+          description: Internal server error.
+          schema:
+            $ref: "#/definitions/Error"
+    patch:
+      summary: Binds a Vortex channel endpoint. Pre-boot and post-boot.
+      description:
+        Connects to a Unix socket and receives, in one message, five descriptors in this
+        order. The endpoint's control region, the peer's control region and the shared
+        region, each a memory object of the declared size; the wakeup event, which
+        interrupts the guest when the peer writes it; the doorbell event, which is
+        signalled when the guest writes the doorbell register. They replace the ones the
+        endpoint was bound to. Before boot they take effect when the microVM starts.
+      operationId: patchGuestVortexByID
+      parameters:
+        - name: id
+          in: path
+          description: The id of the channel endpoint
+          required: true
+          type: string
+        - name: body
+          in: body
+          description: Where to receive the descriptors
+          required: true
+          schema:
+            $ref: "#/definitions/VortexBind"
+      responses:
+        204:
+          description: Channel endpoint bound
+        400:
+          description: Channel endpoint cannot be bound due to bad input
+          schema:
+            $ref: "#/definitions/Error"
+        default:
+          description: Internal server error.
+          schema:
+            $ref: "#/definitions/Error"
+
   /vsock:
     put:
       summary: Creates/updates a vsock device. Pre-boot only.
@@ -2084,6 +2149,48 @@ definitions:
       firecracker_version:
         description: Firecracker build version.
         type: string
+
+  Vortex:
+    type: object
+    description:
+      Declares one endpoint of a Vortex channel. The guest sees a PCI device with the
+      endpoint's control region, its peer's control region, which it cannot write, and a
+      shared region.
+    required:
+      - id
+      - ctrl_size
+      - shared_size
+    properties:
+      id:
+        type: string
+        description:
+          Identifier of the endpoint, at most 63 bytes. The guest names its device by it.
+      ctrl_size:
+        type: integer
+        description:
+          Size in bytes of each control region. A non-zero multiple of the page size.
+      shared_size:
+        type: integer
+        description:
+          Size in bytes of the shared region. A non-zero multiple of the page size.
+
+  VortexBind:
+    type: object
+    description:
+      Names the Unix socket on which a Vortex channel endpoint receives its memory
+      objects and events.
+    required:
+      - id
+      - socket_path
+    properties:
+      id:
+        type: string
+        description:
+          Identifier of the endpoint.
+      socket_path:
+        type: string
+        description:
+          Path of the Unix socket, as Firecracker sees it. A process must be listening on it.
 
   Vsock:
     type: object

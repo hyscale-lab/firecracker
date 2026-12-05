@@ -44,6 +44,7 @@ use crate::vmm_config::net::{
 use crate::vmm_config::pmem::{PmemConfig, PmemConfigError, PmemDeviceUpdateConfig};
 use crate::vmm_config::serial::SerialConfig;
 use crate::vmm_config::snapshot::{CreateSnapshotParams, LoadSnapshotParams, SnapshotType};
+use crate::vmm_config::vortex::{VortexBindConfig, VortexConfig, VortexConfigError};
 use crate::vmm_config::vsock::{VsockConfigError, VsockDeviceConfig};
 use crate::vmm_config::{self, RateLimiterUpdate};
 
@@ -157,6 +158,12 @@ pub enum VmmAction {
     UpdateMachineConfiguration(MachineConfigUpdate),
     /// Hot-unplug a device.
     HotUnplugDevice(VirtioDeviceId),
+    /// Declare a Vortex channel endpoint. This action can only be called before the microVM has
+    /// booted.
+    InsertVortexDevice(VortexConfig),
+    /// Bind a Vortex channel endpoint to memory objects and events, in place of the ones it was
+    /// bound to. Before boot the binding takes effect when the microVM starts.
+    BindVortexDevice(VortexBindConfig),
 }
 
 /// Wrapper for all errors associated with VMM actions.
@@ -210,6 +217,8 @@ pub enum VmmActionError {
     OperationNotSupportedPreBoot,
     /// Start microvm error: {0}
     StartMicrovm(#[from] StartMicrovmError),
+    /// Vortex endpoint error: {0}
+    VortexConfig(#[from] VortexConfigError),
     /// Vsock config error: {0}
     VsockConfig(#[from] VsockConfigError),
     /// Enclave config error: {0}
@@ -484,6 +493,15 @@ impl<'a> PrebootApiController<'a> {
             InsertBlockDevice(config) => self.insert_block_device(config),
             InsertPmemDevice(config) => self.insert_pmem_device(config),
             InsertNetworkDevice(config) => self.insert_net_device(config),
+            InsertVortexDevice(config) => {
+                self.boot_path = true;
+                self.vm_resources.vortex.insert(config)?;
+                Ok(VmmData::Empty)
+            }
+            BindVortexDevice(bind) => {
+                self.vm_resources.vortex.bind(&bind)?;
+                Ok(VmmData::Empty)
+            }
             LoadSnapshot(config) => self
                 .load_snapshot(&config)
                 .map_err(VmmActionError::LoadSnapshot),
@@ -895,11 +913,18 @@ impl RuntimeApiController {
                 .update_memory_hotplug_size(cfg.requested_size_mib)
                 .map(|_| VmmData::Empty)
                 .map_err(VmmActionError::MemoryHotplugUpdate),
+            // This thread, the VMM thread, may change memory slots.
+            BindVortexDevice(bind) => {
+                let vmm = self.vmm.lock().expect("Poisoned lock");
+                vmm.device_manager.bind_vortex_device(&bind)?;
+                Ok(VmmData::Empty)
+            }
             // Operations not allowed post-boot.
             ConfigureBootSource(_)
             | ConfigureLogger(_)
             | ConfigureMetrics(_)
             | ConfigureSerial(_)
+            | InsertVortexDevice(_)
             | LoadSnapshot(_)
             | PutCpuConfiguration(_)
             | SetBalloonDevice(_)
