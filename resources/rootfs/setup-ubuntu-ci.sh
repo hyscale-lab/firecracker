@@ -82,5 +82,8 @@ dpkg-query --show >/root/manifest
 # Make systemd mountpoint
 mkdir -pv $rootfs/var/lib/systemd
 
+# Mount points of /usr/sbin/overlay-init
+mkdir -pv $rootfs/overlay $rootfs/rom
+
 # So apt works
 mkdir -pv $rootfs/var/lib/dpkg
