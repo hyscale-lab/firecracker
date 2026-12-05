@@ -32,12 +32,14 @@ use crate::devices::virtio::vsock::persist::{
     VsockConstructorArgs, VsockState, VsockUdsConstructorArgs,
 };
 use crate::devices::virtio::vsock::{Vsock, VsockUnixBackend};
+use crate::devices::vortex::{REGS_BAR_SIZE, VortexDevice, VortexError};
 use crate::logger::{debug, warn};
 use crate::pci::PciSBDF;
 use crate::pci::bus::PciRootError;
 use crate::resources::VmResources;
 use crate::snapshot::Persist;
 use crate::vmm_config::memory_hotplug::MemoryHotplugConfig;
+use crate::vmm_config::vortex::VortexConfig;
 use crate::vstate::bus::BusError;
 use crate::vstate::interrupts::InterruptError;
 use crate::vstate::memory::GuestMemoryMmap;
@@ -49,6 +51,8 @@ pub struct PciDevices {
     pub pci_segment: PciSegment,
     /// All VirtIO PCI devices of the system
     pub virtio_devices: HashMap<VirtioDeviceId, Arc<Mutex<VirtioPciDevice>>>,
+    /// The Vortex channel endpoints, by id. They are not virtio devices.
+    pub vortex_devices: HashMap<String, Arc<Mutex<VortexDevice>>>,
 }
 
 #[derive(Debug, thiserror::Error, displaydoc::Display)]
@@ -67,6 +71,8 @@ pub enum PciManagerError {
     VirtioPciDevice(#[from] VirtioPciDeviceError),
     /// KVM error: {0}
     Kvm(#[from] vmm_sys_util::errno::Error),
+    /// Vortex endpoint error: {0}
+    Vortex(#[from] VortexError),
 }
 
 impl PciDevices {
@@ -78,7 +84,33 @@ impl PciDevices {
         Ok(Self {
             pci_segment,
             virtio_devices: HashMap::new(),
+            vortex_devices: HashMap::new(),
         })
+    }
+
+    /// Attaches an unbound Vortex channel endpoint: on the PCI bus for its configuration space
+    /// and on the MMIO bus for its register BAR. Its other BARs are memory slots, which
+    /// [`VortexDevice::bind`] installs.
+    pub(crate) fn attach_vortex_device(
+        &mut self,
+        vm: &Arc<KvmVm>,
+        config: VortexConfig,
+    ) -> Result<Arc<Mutex<VortexDevice>>, PciManagerError> {
+        let sbdf = self.pci_segment.next_device_sbdf()?;
+        let id = config.id.clone();
+        let device = VortexDevice::new(vm, config, sbdf)?;
+        let regs_addr = device.regs_addr();
+        let device = Arc::new(Mutex::new(device));
+        self.pci_segment
+            .pci_bus
+            .lock()
+            .expect("Poisoned lock")
+            .add_device(sbdf.device(), device.clone())?;
+        vm.common
+            .mmio_bus
+            .insert(device.clone(), regs_addr, REGS_BAR_SIZE)?;
+        self.vortex_devices.insert(id, device.clone());
+        Ok(device)
     }
 
     fn attach_common(
