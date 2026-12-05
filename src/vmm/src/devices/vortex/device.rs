@@ -12,7 +12,7 @@ use super::{
     CTRL_BAR, DEVICE_ID, MSIX_PBA_OFFSET, MSIX_TABLE_OFFSET, REG_CTRL_SIZE, REG_DOORBELL, REG_ID,
     REG_SHARED_SIZE, REGS_BAR, REGS_BAR_SIZE, REGS_LEN, SHARED_BAR, VENDOR_ID, VortexError,
 };
-use crate::logger::info;
+use crate::logger::{error, info};
 use crate::pci::configuration::{
     BAR0_REG_IDX, BarPrefetchable, Bars, NUM_BAR_REGS, PciConfiguration,
 };
@@ -29,6 +29,8 @@ struct Bound {
     /// The host side of the memory slots: own control region, peer control
     /// region, shared region.
     maps: [Mapping; 3],
+    /// How many of `maps`, from the first, have their memory slot installed.
+    slots: u32,
     /// The ioeventfd of the doorbell register.
     doorbell: EventFd,
 }
@@ -157,6 +159,7 @@ impl VortexDevice {
         // that failed half way.
         self.bound = Some(Bound {
             maps,
+            slots: 0,
             doorbell: objects.doorbell,
         });
         let result = self.install(objects.wakeup);
@@ -167,7 +170,8 @@ impl VortexDevice {
     }
 
     fn install(&mut self, wakeup: EventFd) -> Result<(), VortexError> {
-        let bound = self.bound.as_ref().expect("bind sets it before install");
+        let doorbell_addr = self.doorbell_addr();
+        let bound = self.bound.as_mut().expect("bind sets it before install");
         let ctrl = self.config.ctrl_size;
         // A guest write to the read-only slot leaves the guest as an MMIO
         // write to an address without a device, which is dropped.
@@ -177,11 +181,12 @@ impl VortexDevice {
             (self.shared_addr, 0),
         ];
         for (index, (map, (addr, flags))) in (0..).zip(bound.maps.iter().zip(slots)) {
-            self.set_slot(index, addr, map.len, map.addr, flags)?;
+            set_slot(&self.vm, self.slot + index, addr, map.len, map.addr, flags)?;
+            bound.slots = index + 1;
         }
         self.vm
             .fd()
-            .register_ioevent(&bound.doorbell, &self.doorbell_addr(), NoDatamatch)
+            .register_ioevent(&bound.doorbell, &doorbell_addr, NoDatamatch)
             .map_err(VortexError::Doorbell)?;
         // Last, so that the peer can interrupt the guest only when the rest
         // is in place. If the vector is unmasked this registers the irqfd,
@@ -204,48 +209,57 @@ impl VortexDevice {
         Ok(())
     }
 
-    /// Removes the memory slots and the doorbell, then the mappings. The
-    /// MSI-X vector keeps its event until the next binding replaces it.
+    /// Removes the doorbell and the memory slots, then the mappings.
     fn unbind(&mut self) {
         let Some(bound) = self.bound.take() else {
             return;
         };
-        // Errors are ignored: after a binding that failed half way, some of
-        // these were never installed.
+        // An error is ignored: after a binding that failed half way, the
+        // doorbell may not be registered.
         let _ =
             self.vm
                 .fd()
                 .unregister_ioevent(&bound.doorbell, &self.doorbell_addr(), NoDatamatch);
-        for index in 0..3 {
-            // A slot of size zero deletes the slot.
-            let _ = self.set_slot(index, 0, 0, 0, 0);
+        for (index, map) in (0..).zip(bound.maps) {
+            // Invariant: a mapping is unmapped only after its slot is gone.
+            // A slot that outlived its mapping would show the guest whatever
+            // this process maps at that address next, so a mapping whose
+            // slot cannot be deleted stays. A slot of size zero deletes it.
+            if index < bound.slots
+                && let Err(err) = set_slot(&self.vm, self.slot + index, 0, 0, 0, 0)
+            {
+                error!(
+                    "vortex {}: cannot delete memory slot {}, so its mapping stays: {err}",
+                    self.config.id,
+                    self.slot + index
+                );
+                std::mem::forget(map);
+            }
         }
-        // Invariant: a mapping is unmapped only after its slot is gone.
-        drop(bound);
-    }
-
-    fn set_slot(
-        &self,
-        index: u32,
-        guest_phys_addr: u64,
-        memory_size: u64,
-        userspace_addr: u64,
-        flags: u32,
-    ) -> Result<(), VortexError> {
-        self.vm
-            .set_user_memory_region(kvm_userspace_memory_region {
-                slot: self.slot + index,
-                guest_phys_addr,
-                memory_size,
-                userspace_addr,
-                flags,
-            })
-            .map_err(VortexError::Slot)
     }
 
     fn doorbell_addr(&self) -> IoEventAddress {
         IoEventAddress::Mmio(self.regs_addr + REG_DOORBELL)
     }
+}
+
+/// Sets KVM memory slot `slot`. A size of zero deletes it.
+fn set_slot(
+    vm: &KvmVm,
+    slot: u32,
+    guest_phys_addr: u64,
+    memory_size: u64,
+    userspace_addr: u64,
+    flags: u32,
+) -> Result<(), VortexError> {
+    vm.set_user_memory_region(kvm_userspace_memory_region {
+        slot,
+        guest_phys_addr,
+        memory_size,
+        userspace_addr,
+        flags,
+    })
+    .map_err(VortexError::Slot)
 }
 
 impl Drop for VortexDevice {
