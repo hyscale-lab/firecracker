@@ -91,7 +91,12 @@ impl Relay {
         }
         match (waiting, done) {
             (Some(waiting), done) => self.answer(waiting.tag, done),
+            // Parked: the number is not the guest's until an Accept
+            // returns it.
             (None, Ok(id)) => {
+                if let Some(conn) = self.conns.slot(id) {
+                    conn.hidden = true;
+                }
                 if let Some(Kind::Listener { parked }) =
                     self.conns.slot(slot).map(|conn| &mut conn.kind)
                 {

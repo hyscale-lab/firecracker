@@ -46,6 +46,10 @@ pub(super) struct Conn {
     /// set and nothing is in flight, so a completion always finds the
     /// connection it belongs to.
     pub closed: bool,
+    /// The guest was not given this number: a connection parked at its
+    /// listener. Invariant: `Table::get` refuses it, so no operation of the
+    /// guest reaches a connection before an Accept has returned it.
+    pub hidden: bool,
 }
 
 impl Conn {
@@ -56,6 +60,7 @@ impl Conn {
             waiting: [None, None],
             in_flight: 0,
             closed: false,
+            hidden: false,
         }
     }
 
@@ -94,9 +99,9 @@ impl Table {
     }
 
     /// Check on guest data: `id` is any number. `None` unless it names a
-    /// connection or listener that the guest has not closed.
+    /// connection or listener that the guest was given and has not closed.
     pub fn get(&mut self, id: u32) -> Option<&mut Conn> {
-        self.slot(id).filter(|conn| !conn.closed)
+        self.slot(id).filter(|conn| !conn.closed && !conn.hidden)
     }
 
     pub fn set(&mut self, slot: u32, conn: Option<Conn>) {

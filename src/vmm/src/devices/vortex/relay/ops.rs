@@ -97,6 +97,9 @@ impl Relay {
             return Some(Err((Status::BadConn, 0)));
         };
         if let Some(parked) = parked.take() {
+            if let Some(conn) = self.conns.slot(parked) {
+                conn.hidden = false;
+            }
             return Some(Ok(parked));
         }
         if conn.waiting[Dir::In as usize].is_some() {
