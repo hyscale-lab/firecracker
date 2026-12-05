@@ -134,24 +134,21 @@ impl Rings {
         self.push(Ring::Comp, desc)
     }
 
-    /// Takes the peer's next submission, if it has published one.
-    pub fn take_submission(&mut self) -> io::Result<Option<Desc>> {
-        self.take(Ring::Sub, self.ring_len())
-    }
-
-    /// Takes the peer's next completion, if it has published one. The peer
-    /// cannot have completed more than is pending.
-    pub fn take_completion(&mut self) -> io::Result<Option<Desc>> {
-        self.take(Ring::Comp, self.pending())
-    }
-
-    /// Copies out the descriptor at our head of the peer's `ring` and moves
-    /// the head past it, or returns `None` if the peer has published nothing
-    /// new. `limit` is the most entries the peer may have published past our
-    /// head. The caller validates the copy; the slot is not read again.
-    fn take(&mut self, ring: Ring, limit: u32) -> io::Result<Option<Desc>> {
+    /// Copies out the descriptor at our head of the peer's `ring`, or `None`
+    /// if the peer has published nothing new, and leaves it there: the next
+    /// call reads the slot again. The caller validates the copy and then
+    /// calls [`Self::consume`], so a descriptor that it refuses stays
+    /// unconsumed.
+    pub fn peek(&self, ring: Ring) -> io::Result<Option<Desc>> {
         let head = self.head[ring as usize];
         let tail = self.peer.header().tail(ring).load(SeqCst);
+        // The most entries the peer may have published past our head: a
+        // full ring of submissions, and no more completions than we have
+        // submissions pending.
+        let limit = match ring {
+            Ring::Sub => self.ring_len(),
+            Ring::Comp => self.pending(),
+        };
         // Check on peer data: the tail is used only through this count, and
         // the slot index is masked, so no value of it reaches other memory.
         match ring_count(head, tail, limit) {
@@ -163,11 +160,24 @@ impl Rings {
                 }
             ))),
             Some(0) => Ok(None),
-            Some(_) => {
-                self.head[ring as usize] = head.wrapping_add(1);
-                Ok(Some(self.peer.read(ring, head)))
-            }
+            Some(_) => Ok(Some(self.peer.read(ring, head))),
         }
+    }
+
+    /// Moves our head of the peer's `ring` past the descriptor that
+    /// [`Self::peek`] returned.
+    pub fn consume(&mut self, ring: Ring) {
+        self.head[ring as usize] = self.head[ring as usize].wrapping_add(1);
+    }
+
+    /// [`Self::peek`] and [`Self::consume`] in one, for a consumer that
+    /// answers a descriptor whatever it holds.
+    pub fn take(&mut self, ring: Ring) -> io::Result<Option<Desc>> {
+        let desc = self.peek(ring)?;
+        if desc.is_some() {
+            self.consume(ring);
+        }
+        Ok(desc)
     }
 
     /// Publishes `desc` on our `ring`, then rings the peer's doorbell if the

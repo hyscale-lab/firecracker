@@ -177,7 +177,7 @@ impl Relay {
             }
             let (request, deadline) = match self.stalled.take() {
                 Some(stalled) => stalled,
-                None => match self.rings.take_submission() {
+                None => match self.rings.take(Ring::Sub) {
                     // Check on guest data: an opcode that is none of ours.
                     Ok(Some(desc)) => match Request::decode(&desc) {
                         Ok(request) => {

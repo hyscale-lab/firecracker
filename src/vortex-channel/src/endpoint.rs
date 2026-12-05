@@ -67,7 +67,7 @@ impl Endpoint {
         let (mut sent, mut credited) = (0, 0);
         let mut more = true; // false once the body's last chunk is submitted
         loop {
-            if let Some(done) = self.rings.take_completion()? {
+            if let Some(done) = self.rings.peek(Ring::Comp)? {
                 // Check on peer data: credit beyond what is in flight would
                 // break the byte accounting that places the next chunk.
                 let credit = done.credit as usize;
@@ -78,6 +78,7 @@ impl Endpoint {
                     )));
                 }
                 credited += credit;
+                self.rings.consume(Ring::Comp);
                 continue;
             }
             let pending = self.rings.pending();
@@ -106,7 +107,7 @@ impl Endpoint {
 
     /// Receives one body into `body` and returns the payload of its last
     /// submission. Fails if the body would exceed `limit` bytes. An error
-    /// leaves the offending submission uncompleted.
+    /// leaves the offending submission unconsumed and uncompleted.
     pub fn recv_body(
         &mut self,
         body: &mut Vec<u8>,
@@ -120,7 +121,7 @@ impl Endpoint {
             if Instant::now() >= deadline {
                 return Err(timed_out());
             }
-            let Some(desc) = self.rings.take_submission()? else {
+            let Some(desc) = self.rings.peek(Ring::Sub)? else {
                 self.rings.wait(Ring::Sub, deadline)?;
                 continue;
             };
@@ -145,6 +146,7 @@ impl Endpoint {
             let start = body.len();
             body.resize(start + range.len(), 0);
             self.data.read(range.start, &mut body[start..]);
+            self.rings.consume(Ring::Sub);
             self.rings.complete(Desc {
                 credit: desc.len,
                 ..Desc::ZERO
