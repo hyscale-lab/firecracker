@@ -282,6 +282,13 @@ impl Endpoint {
     /// Waits until the peer has published on its `ring` past our head: spins
     /// for `spin`, then sleeps until the doorbell or `deadline`.
     fn wait(&mut self, ring: Ring, deadline: Instant) -> io::Result<()> {
+        // Check on peer data: `ready` reads the peer's tail, and the peer may
+        // set it back before the caller looks. A caller that is woken for
+        // nothing every time must still end at its deadline, so the deadline
+        // comes before the tail.
+        if Instant::now() >= deadline {
+            return Err(timed_out());
+        }
         let ready = |ep: &Self| ep.peer.header().tail(ring).load(SeqCst) != ep.head[ring as usize];
         let spin_end = deadline.min(Instant::now() + self.spin);
         while Instant::now() < spin_end {
