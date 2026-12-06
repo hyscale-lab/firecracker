@@ -206,6 +206,11 @@ int vortex_rdma_post_recv(struct ibv_qp *qp, uint64_t id,
  * failure, IBV_WC_REM_INV_REQ_ERR: the status of a request that the other
  * end has no place for, which here is the peer's. The caller then ends the
  * connection as after any failed completion.
+ *
+ * The irdma provider gives such a receive the opcode of a message on a RoCE
+ * queue pair, and only the flag of immediate data tells it apart. So the
+ * flag is refused too, and with it a message that carries immediate data,
+ * which no end of ours sends either.
  */
 int vortex_rdma_poll(struct ibv_cq *cq, uint64_t *id, uint32_t *status,
 		     uint32_t *len)
@@ -219,7 +224,8 @@ int vortex_rdma_poll(struct ibv_cq *cq, uint64_t *id, uint32_t *status,
 		*len = wc.byte_len;
 		/* The opcode means something only in a success. */
 		if (wc.status == IBV_WC_SUCCESS &&
-		    wc.opcode == IBV_WC_RECV_RDMA_WITH_IMM)
+		    (wc.opcode == IBV_WC_RECV_RDMA_WITH_IMM ||
+		     (wc.wc_flags & IBV_WC_WITH_IMM)))
 			*status = IBV_WC_REM_INV_REQ_ERR;
 	}
 	return n;
