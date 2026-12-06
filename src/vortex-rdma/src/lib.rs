@@ -255,13 +255,16 @@ impl Device {
         })
     }
 
-    /// Connects the queue pair to the peer's. Nothing waits for the peer
-    /// here: a peer that is not there fails the first operation.
+    /// Connects the queue pair to the peer's. Nothing waits for the peer's
+    /// program here: a peer that is not there fails the first operation.
+    /// But the kernel finds the link address of the peer's GID before it
+    /// returns, and for a GID that does not answer it waits up to a second.
+    /// A caller that must not wait checks the GID first.
     pub fn connect(&mut self, peer: Hello) -> io::Result<()> {
         // Check on peer data: a window that wraps around the address space
         // is refused, so `write` can add an offset to its address. The rest
-        // of a Hello goes to the NIC as it is: a wrong number, key or GID
-        // fails our own operations and reaches nothing of ours.
+        // of a Hello goes to the NIC as it is: a wrong number or key fails
+        // our own operations and reaches nothing of ours.
         if peer.addr.checked_add(peer.capacity).is_none() {
             return Err(io::Error::from_raw_os_error(libc::EPROTO));
         }

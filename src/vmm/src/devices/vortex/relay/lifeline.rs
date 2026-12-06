@@ -10,6 +10,12 @@
 //! it bounds a TCP Connect. The socket then stays open: an RDMA connection
 //! made this way has no close of its own, so either end closes the TCP
 //! connection to end it.
+//!
+//! One call can still wait: connecting the queue pair, where the kernel
+//! finds the link address of the peer's GID. The relay takes only the GID of
+//! the address that the TCP connection reached, which the host knows. If
+//! the host has lost that entry in between, the kernel waits for an answer
+//! for at most a second.
 
 use std::net::Ipv4Addr;
 use std::time::Instant;
@@ -150,12 +156,24 @@ impl Relay {
                 if line.got < HELLO_LEN {
                     Ok((Dir::In, line.got, HELLO_LEN))
                 } else {
-                    match rdma.dev.connect(Hello::decode(&line.hello)) {
-                        Ok(()) => {
-                            line.stage = Stage::Up;
-                            Ok((Dir::In, 0, 1))
+                    let hello = Hello::decode(&line.hello);
+                    // Check on peer data: the GID must be the address that
+                    // the TCP connection has just reached. Connecting makes
+                    // the kernel find the GID's link address, and for one
+                    // that does not answer it waits up to a second, on this
+                    // thread and whatever the deadline. The host has just
+                    // exchanged packets with this one. It also keeps a peer
+                    // from aiming our queue pair at a third host.
+                    if !reached(&line.addr, &hello.gid) {
+                        Err((Status::Io, libc::EPROTO))
+                    } else {
+                        match rdma.dev.connect(hello) {
+                            Ok(()) => {
+                                line.stage = Stage::Up;
+                                Ok((Dir::In, 0, 1))
+                            }
+                            Err(err) => Err(os_failure(&err)),
                         }
-                        Err(err) => Err(os_failure(&err)),
                     }
                 }
             }
@@ -207,4 +225,14 @@ impl Relay {
             }
         }
     }
+}
+
+/// Whether `gid` is the RoCE v2 GID of the IPv4 address in `addr`: the
+/// address mapped into IPv6, `::ffff:a.b.c.d`.
+fn reached(addr: &libc::sockaddr_in, gid: &[u8; 16]) -> bool {
+    let mut mapped = [0; 16];
+    mapped[10..12].copy_from_slice(&[0xff; 2]);
+    // The address is kept in network order, which is the GID's.
+    mapped[12..].copy_from_slice(&addr.sin_addr.s_addr.to_ne_bytes());
+    *gid == mapped
 }
