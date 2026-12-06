@@ -196,6 +196,13 @@ int vortex_rdma_post_recv(struct ibv_qp *qp, uint64_t id,
  * Takes one completion off the CQ. Returns 1 with the work request's id, its
  * ibv_wc_status (0 is success) and, for a receive, the bytes of the message;
  * 0 if the CQ is empty; a negative number if the CQ failed.
+ *
+ * A peer's RDMA write with immediate data uses up a receive without putting
+ * a message into it: the NIC completes the receive as a success, with the
+ * length of the write. No end of ours sends one, so it is reported as a
+ * failure, IBV_WC_REM_INV_REQ_ERR: the status of a request that the other
+ * end has no place for, which here is the peer's. The caller then ends the
+ * connection as after any failed completion.
  */
 int vortex_rdma_poll(struct ibv_cq *cq, uint64_t *id, uint32_t *status,
 		     uint32_t *len)
@@ -207,6 +214,10 @@ int vortex_rdma_poll(struct ibv_cq *cq, uint64_t *id, uint32_t *status,
 		*id = wc.wr_id;
 		*status = wc.status;
 		*len = wc.byte_len;
+		/* The opcode means something only in a success. */
+		if (wc.status == IBV_WC_SUCCESS &&
+		    wc.opcode == IBV_WC_RECV_RDMA_WITH_IMM)
+			*status = IBV_WC_REM_INV_REQ_ERR;
 	}
 	return n;
 }

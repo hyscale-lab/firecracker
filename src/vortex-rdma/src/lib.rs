@@ -89,7 +89,8 @@ pub struct Completion {
     /// The id it was posted with.
     pub id: u64,
     /// Zero if it succeeded, else the NIC's `ibv_wc_status`, after which the
-    /// queue pair does no more work.
+    /// queue pair does no more work. A receive that the peer used up
+    /// without sending a message has failed too (`shim.c`).
     pub status: u32,
     /// Bytes of the message, of a receive that succeeded.
     pub len: u32,
