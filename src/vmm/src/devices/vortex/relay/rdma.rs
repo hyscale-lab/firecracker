@@ -213,11 +213,15 @@ impl Relay {
 
     /// Handles what the NIC has completed.
     pub(super) fn rdma_reap(&mut self) {
+        let mut failed = false;
         while let Some(rdma) = &mut self.rdma {
             let done = match rdma.dev.poll() {
                 Ok(Some(done)) => done,
-                Ok(None) => return,
-                Err(err) => return error!("vortex relay: cannot poll the RDMA device: {err}"),
+                Ok(None) => break,
+                Err(err) => {
+                    error!("vortex relay: cannot poll the RDMA device: {err}");
+                    break;
+                }
             };
             let (epoch, key) = (done.id >> 32, done.id & u64::from(u32::MAX));
             let posted = usize::try_from(key)
@@ -238,13 +242,19 @@ impl Relay {
                 self.unreceived(&posted, count);
                 self.answer(posted.tag, Ok(count));
             } else {
-                // The queue pair does no more work after a failure. The
-                // NIC's status goes to the guest in place of an errno.
+                // The NIC's status goes to the guest in place of an errno.
                 let status = i32::try_from(done.status).unwrap_or(i32::MAX);
                 self.unreceived(&posted, 0);
                 self.answer(posted.tag, Err((Status::Closed, status)));
-                self.rdma_end(State::Down);
+                failed = true;
             }
+        }
+        // The queue pair does no more work after a failure, so the
+        // connection ends. But only now that the queue is empty: what had
+        // completed, before the failure or behind it, is answered as
+        // completed and not by `rdma_end`.
+        if failed {
+            self.rdma_end(State::Down);
         }
     }
 
