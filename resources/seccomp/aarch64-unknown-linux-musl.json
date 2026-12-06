@@ -558,6 +558,31 @@
                 ]
             },
             {
+                "syscall": "ioctl",
+                "comment": "Used by the Vortex relay for every command to its RDMA device: creating and destroying a protection domain, a memory registration, a completion queue and a queue pair. Sends, receives and polls make no system call",
+                "args": [
+                    {
+                        "index": 1,
+                        "type": "dword",
+                        "op": "eq",
+                        "val": 3222805249,
+                        "comment": "RDMA_VERBS_IOCTL"
+                    }
+                ]
+            },
+            {
+                "syscall": "getdents64",
+                "comment": "Used by the Vortex relay when it opens its RDMA device: libibverbs lists /sys/class/infiniband_verbs to find it"
+            },
+            {
+                "syscall": "getuid",
+                "comment": "Used by the Vortex relay when it opens its RDMA device: libibverbs compares the real and the effective user before it reads its environment"
+            },
+            {
+                "syscall": "geteuid",
+                "comment": "Used by the Vortex relay when it opens its RDMA device: libibverbs compares the real and the effective user before it reads its environment"
+            },
+            {
                 "syscall": "sendto",
                 "comment": "Rust std uses it to write to unix socket"
             },
