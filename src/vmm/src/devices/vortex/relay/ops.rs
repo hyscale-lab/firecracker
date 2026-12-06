@@ -196,19 +196,19 @@ impl Relay {
     }
 }
 
-fn os_failure(err: &io::Error) -> Failure {
+pub(super) fn os_failure(err: &io::Error) -> Failure {
     (Status::Io, err.raw_os_error().unwrap_or(libc::EIO))
 }
 
 /// A failure of our own io_uring, which the guest cannot cause: the ring
 /// holds two entries per connection and each has at most two operations.
-fn ring_failure(what: &str, err: &IoUringError) -> Failure {
+pub(super) fn ring_failure(what: &str, err: &IoUringError) -> Failure {
     error!("vortex relay: cannot {what}: {err}");
     (Status::Io, libc::EIO)
 }
 
 /// Takes one operation of `len` bytes from a rate limiter, or nothing.
-fn consume(limiter: &mut RateLimiter, len: u32) -> bool {
+pub(super) fn consume(limiter: &mut RateLimiter, len: u32) -> bool {
     if !limiter.consume(1, TokenType::Ops) {
         return false;
     }

@@ -8,6 +8,8 @@ use std::net::Ipv4Addr;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::Instant;
 
+use super::lifeline::Lifeline;
+
 /// An operation of the guest that has not been answered.
 #[derive(Debug)]
 pub(super) struct Waiting {
@@ -31,6 +33,8 @@ pub(super) enum Kind {
     Listener {
         parked: Option<u32>,
     },
+    /// The TCP connection of the RDMA connection. Always `hidden`.
+    Rdma(Box<Lifeline>),
 }
 
 #[derive(Debug)]
@@ -47,8 +51,9 @@ pub(super) struct Conn {
     /// connection it belongs to.
     pub closed: bool,
     /// The guest was not given this number: a connection parked at its
-    /// listener. Invariant: `Table::get` refuses it, so no operation of the
-    /// guest reaches a connection before an Accept has returned it.
+    /// listener, or the lifeline of the RDMA connection. Invariant:
+    /// `Table::get` refuses it, so no operation of the guest reaches a
+    /// connection before an Accept has returned it, or the lifeline ever.
     pub hidden: bool,
 }
 

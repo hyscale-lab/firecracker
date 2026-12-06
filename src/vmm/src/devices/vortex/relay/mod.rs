@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Vortex relay: opens TCP sockets for a backend VM, which has no
-//! network device, and moves bytes between them and the wire buffer.
+//! The Vortex relay: opens TCP sockets and an RDMA connection for a backend
+//! VM, which has no network device, and moves bytes between them and the
+//! wire buffer.
 //!
 //! The guest drives it over channel 2 (`vortex_channel::relay`): the relay
 //! is the peer of the guest's `c2` endpoint, on the same five objects,
@@ -9,7 +10,8 @@
 //! `PUT /vortex-relay` creates it in a process that runs a VM.
 //!
 //! It lives on the VMM thread, as a subscriber of the event loop, and never
-//! blocks there and never spins. Sockets wait inside io_uring ([`uring`]).
+//! blocks there and never spins. Sockets wait inside io_uring ([`uring`]),
+//! and the NIC's completions come through a descriptor of that loop.
 //! When the guest's ring is empty the relay sets its sleeping flag and
 //! returns to the loop, and the guest's doorbell, a KVM ioeventfd, wakes it.
 //!
@@ -18,11 +20,14 @@
 //! table ([`ops`]). A guest that breaks the ring rules is no longer served.
 //!
 //! This file is the ring: taking submissions and publishing completions.
-//! [`ops`] starts the operations and [`done`] ends them.
+//! [`ops`] starts the operations on sockets and [`done`] ends them; [`rdma`]
+//! does both for those on the NIC.
 
 mod conns;
 mod done;
+mod lifeline;
 mod ops;
+mod rdma;
 mod uring;
 
 use std::fs::File;
@@ -32,6 +37,7 @@ use std::time::{Duration, Instant};
 
 use conns::Table;
 use event_manager::{EventOps, Events, MutEventSubscriber};
+use rdma::{Rdma, State};
 use uring::{Dir, Sockets};
 use utils::time::TimerFd;
 use vmm_sys_util::epoll::EventSet;
@@ -66,12 +72,18 @@ pub enum RelayError {
     Event(io::Error),
     /// Cannot create the io_uring: {0}
     IoUring(IoUringError),
+    /// {0}
+    Rdma(io::Error),
 }
 
 /// The relay of one backend VM.
 #[derive(Debug)]
 pub struct Relay {
     rings: Rings,
+    /// The NIC, if the relay was created with one. Invariant: declared
+    /// before `wire`, so that the memory is unregistered before it is
+    /// unmapped.
+    rdma: Option<Rdma>,
     wire: Region,
     /// The guest's doorbell: it wakes us. `rings` clears it.
     wakeup: EventFd,
@@ -131,8 +143,15 @@ impl Relay {
             wire.size(),
             config.connections
         );
+        // Now and not at the first Connect: a device that cannot be opened,
+        // or that does not take the wire buffer, fails the relay's creation.
+        let rdma = config
+            .rdma
+            .as_ref()
+            .map(|rdma| Rdma::new(rdma, &wire, config.ring_len));
         Ok(Self {
             rings,
+            rdma: rdma.transpose().map_err(RelayError::Rdma)?,
             wire,
             wakeup: objects.wakeup,
             _doorbell: objects.doorbell,
@@ -156,6 +175,9 @@ impl Relay {
         if let Err(err) = self.rings.unpark() {
             error!("vortex relay: {err}");
         }
+        // First: what the NIC has completed is answered as completed, even
+        // if a deadline or the peer's close ends the connection in this turn.
+        self.rdma_reap();
         self.expire();
         self.drain();
         if let Err(err) = self.sockets.submit() {
@@ -251,6 +273,29 @@ impl Relay {
                 let done = self.close(conn);
                 self.answer(tag, done);
             }
+            Op::RdmaConnect { addr, port } => {
+                // As a Connect: answered when it ends, if it began.
+                if let Err(failure) = self.rdma_connect(tag, deadline, addr, port) {
+                    self.answer(tag, Err(failure));
+                }
+            }
+            Op::SendMessage { offset, len } => {
+                return self.rdma_post(Dir::Out, tag, deadline, (offset, len), None);
+            }
+            Op::ReceiveMessage { offset, len } => {
+                return self.rdma_post(Dir::In, tag, deadline, (offset, len), None);
+            }
+            Op::Write {
+                offset,
+                len,
+                remote,
+            } => {
+                return self.rdma_post(Dir::Out, tag, deadline, (offset, len), Some(remote));
+            }
+            Op::RdmaClose => {
+                let done = self.rdma_close();
+                self.answer(tag, done);
+            }
         }
         true
     }
@@ -289,18 +334,22 @@ impl Relay {
             }
             self.release(slot);
         }
+        self.rdma_end(State::Down);
     }
 }
 
 impl MutEventSubscriber for Relay {
     fn init(&mut self, ops: &mut EventOps) {
-        for fd in [
+        let fds = [
             self.wakeup.as_raw_fd(),
             self.sockets.completion.as_raw_fd(),
             self.timer.as_raw_fd(),
             self.limiters[0].as_raw_fd(),
             self.limiters[1].as_raw_fd(),
-        ] {
+        ];
+        // And the NIC's completion channel, which needs no thread of its
+        // own for it.
+        for fd in fds.into_iter().chain(self.rdma.as_ref().map(Rdma::fd)) {
             if let Err(err) = ops.add(Events::new_raw(fd, EventSet::IN)) {
                 error!("vortex relay: cannot register an event: {err}");
             }
@@ -322,6 +371,8 @@ impl MutEventSubscriber for Relay {
         } else if let Some(limiter) = self.limiters.iter_mut().find(|l| l.as_raw_fd() == fd) {
             // An error means the limiter was not blocked: nothing to resume.
             let _ = limiter.event_handler();
+        } else if let Some(rdma) = self.rdma.as_ref().filter(|rdma| rdma.fd() == fd) {
+            rdma.rearm();
         }
         self.run();
     }

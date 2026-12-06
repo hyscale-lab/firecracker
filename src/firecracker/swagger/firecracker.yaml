@@ -2253,6 +2253,31 @@ definitions:
       receive_rate_limiter:
         $ref: "#/definitions/RateLimiter"
         description: Limits the bytes and the operations of receives.
+      rdma:
+        $ref: "#/definitions/VortexRdma"
+        description: The RDMA device of the relay. Without it the relay does TCP only.
+
+  VortexRdma:
+    type: object
+    description:
+      The RDMA device that a Vortex relay opens when it is created, and registers its wire
+      buffer with. The device node and the sysfs files of the device must be in the jail.
+    required:
+      - device
+      - port
+      - gid_index
+    properties:
+      device:
+        type: string
+        description: Name of the device, as in /sys/class/infiniband.
+      port:
+        type: integer
+        minimum: 1
+        description: Number of the device's port.
+      gid_index:
+        type: integer
+        minimum: 0
+        description: Index of the port's GID that connections use. It must be a RoCE v2 GID.
 
   Vsock:
     type: object

@@ -72,6 +72,22 @@ pub struct VortexRelayConfig {
     pub send_rate_limiter: Option<RateLimiterConfig>,
     /// Limits the bytes and the operations of receives.
     pub receive_rate_limiter: Option<RateLimiterConfig>,
+    /// The RDMA device of the relay. Without it the relay does TCP only.
+    pub rdma: Option<VortexRdmaConfig>,
+}
+
+/// The RDMA device that a relay opens when it is created, and registers the
+/// wire buffer with. The device node and the sysfs files that libibverbs
+/// reads to find it must be in the jail.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VortexRdmaConfig {
+    /// Name of the device, as in `/sys/class/infiniband`.
+    pub device: String,
+    /// Number of the device's port, from 1.
+    pub port: u8,
+    /// Index of the port's GID that connections use: a RoCE v2 one.
+    pub gid_index: u8,
 }
 
 /// Errors of the Vortex endpoint configuration.

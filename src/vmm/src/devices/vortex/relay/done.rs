@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! How the guest's operations end: io_uring completes them, or their
-//! deadline passes.
+//! How the guest's operations on sockets end: io_uring completes them, or
+//! their deadline passes. Those on the NIC end in [`super::rdma`].
 
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::time::{Duration, Instant};
@@ -10,6 +10,7 @@ use vortex_channel::relay::{Reply, Status};
 
 use super::Relay;
 use super::conns::{Kind, Waiting};
+use super::rdma::Rdma;
 use super::uring::Dir;
 use crate::logger::error;
 use crate::rate_limiter::TokenType;
@@ -31,6 +32,7 @@ impl Relay {
             let closed = conn.closed;
             match conn.kind {
                 Kind::Listener { .. } => self.accepted(token.slot, result, waiting, closed),
+                Kind::Rdma(_) => self.lifeline(token.slot, result, waiting, closed),
                 Kind::Connecting(_) => {
                     if let Some(waiting) = waiting {
                         let done = match result {
@@ -164,6 +166,7 @@ impl Relay {
                 self.answer(tag, Err((Status::Timeout, 0)));
             }
         }
+        self.rdma_expire(now);
     }
 
     /// Arms the timer for the earliest deadline, if that changed.
@@ -176,6 +179,7 @@ impl Relay {
             .map(|waiting| waiting.deadline)
             // The operation that a rate limiter holds: `drain` ends it.
             .chain(self.stalled.map(|(_, deadline)| deadline))
+            .chain(self.rdma.as_ref().and_then(Rdma::deadline))
             .min();
         if next != self.armed {
             if let Some(deadline) = next {
