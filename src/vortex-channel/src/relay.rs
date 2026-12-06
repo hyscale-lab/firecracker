@@ -16,10 +16,17 @@
 //! | 16..20 | `timeout_ms` | `errno` |
 //! | 20..24 | IPv4 address, as its four bytes in order | |
 //! | 24..26 | port | |
+//! | 32..40 | offset in the peer's window, of a Write | |
 //!
 //! The descriptor's `offset` and `len` name the range of the wire buffer
-//! that a Send reads or a Receive fills. The relay validates the range and
-//! the connection; nothing here does.
+//! that a Send, a SendMessage or a Write reads, or that a Receive or a
+//! ReceiveMessage fills. The relay validates the ranges and the connection;
+//! nothing here does.
+//!
+//! Opcodes 1 to 6 are TCP: stream sockets, several at once, each a number.
+//! Opcodes 7 to 11 are RDMA: one connection at a time, so they name none.
+//! It carries messages, and bodies as RDMA writes into a window. The relay's
+//! window is the whole wire buffer and the peer's is told at the Connect.
 
 use std::net::Ipv4Addr;
 
@@ -31,6 +38,7 @@ const ARG: usize = 12; // connection or value
 const AUX: usize = 16; // timeout or errno
 const ADDR: usize = 20;
 const PORT: usize = 24;
+const REMOTE: usize = 32;
 
 /// An operation and its arguments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +60,21 @@ pub enum Op {
     Receive { conn: u32, offset: u64, len: u32 },
     /// Closes a connection or a listener and frees its number.
     Close { conn: u32 },
+    /// Opens the relay's RDMA connection, to a peer that listens on TCP for
+    /// the exchange of the two windows. The reply's value is the capacity of
+    /// the peer's window in bytes, or `u32::MAX` if it is larger.
+    RdmaConnect { addr: Ipv4Addr, port: u16 },
+    /// Sends `len` bytes of the wire buffer from `offset` as one message.
+    /// The reply's value is `len`.
+    SendMessage { offset: u64, len: u32 },
+    /// Posts a receive: one message of the peer, of at most `len` bytes,
+    /// lands in the wire buffer at `offset`. The reply's value is its length.
+    ReceiveMessage { offset: u64, len: u32 },
+    /// RDMA write of `len` bytes of the wire buffer from `offset` into the
+    /// peer's window at `remote`. The reply's value is `len`.
+    Write { offset: u64, len: u32, remote: u64 },
+    /// Closes the RDMA connection.
+    RdmaClose,
 }
 
 /// One submission of channel 2.
@@ -91,6 +114,29 @@ impl Request {
                 (5, conn)
             }
             Op::Close { conn } => (6, conn),
+            Op::RdmaConnect { addr, port } => {
+                put(p, ADDR, addr.octets());
+                put(p, PORT, port.to_ne_bytes());
+                (7, 0)
+            }
+            Op::SendMessage { offset, len } => {
+                (desc.offset, desc.len) = (offset, len);
+                (8, 0)
+            }
+            Op::ReceiveMessage { offset, len } => {
+                (desc.offset, desc.len) = (offset, len);
+                (9, 0)
+            }
+            Op::Write {
+                offset,
+                len,
+                remote,
+            } => {
+                (desc.offset, desc.len) = (offset, len);
+                put(p, REMOTE, remote.to_ne_bytes());
+                (10, 0)
+            }
+            Op::RdmaClose => (11, 0),
         };
         put(&mut desc.payload, CODE, u32::to_ne_bytes(opcode));
         put(&mut desc.payload, ARG, arg.to_ne_bytes());
@@ -105,11 +151,9 @@ impl Request {
         let arg = u32::from_ne_bytes(get(p, ARG));
         let port = u16::from_ne_bytes(get(p, PORT));
         let (offset, len) = (desc.offset, desc.len);
+        let addr = Ipv4Addr::from(get::<4>(p, ADDR));
         let op = match u32::from_ne_bytes(get(p, CODE)) {
-            1 => Op::Connect {
-                addr: Ipv4Addr::from(get::<4>(p, ADDR)),
-                port,
-            },
+            1 => Op::Connect { addr, port },
             2 => Op::Listen { port },
             3 => Op::Accept { listener: arg },
             4 => Op::Send {
@@ -123,6 +167,15 @@ impl Request {
                 len,
             },
             6 => Op::Close { conn: arg },
+            7 => Op::RdmaConnect { addr, port },
+            8 => Op::SendMessage { offset, len },
+            9 => Op::ReceiveMessage { offset, len },
+            10 => Op::Write {
+                offset,
+                len,
+                remote: u64::from_ne_bytes(get(p, REMOTE)),
+            },
+            11 => Op::RdmaClose,
             _ => return Err(tag),
         };
         Ok(Self {
@@ -138,15 +191,19 @@ impl Request {
 #[repr(u32)]
 pub enum Status {
     Ok = 0,
-    /// The opcode is not an operation.
+    /// The opcode is not an operation, or it is an RDMA one and the relay
+    /// has no RDMA device.
     BadOp = 1,
     /// The number names no connection, or one of the wrong kind: a listener
-    /// for Send and Receive, a connection for Accept.
+    /// for Send and Receive, a connection for Accept. On RDMA: there is no
+    /// connection.
     BadConn = 2,
-    /// The range is not inside the wire buffer, or a Receive is empty.
+    /// The range is not inside the wire buffer, or a Receive is empty, or a
+    /// Write's range is not inside the peer's window.
     BadRange = 3,
     /// The connection already has a Send, or a Receive, or the listener an
-    /// Accept, that has not ended.
+    /// Accept, that has not ended. On RDMA: a Connect while there is a
+    /// connection, or more operations waiting than the rings are long.
     Busy = 4,
     /// Every connection number is in use.
     Limit = 5,
@@ -166,7 +223,9 @@ pub struct Reply {
     pub status: Status,
     /// See [`Op`].
     pub value: u32,
-    /// The host's error number when `status` is [`Status::Io`].
+    /// The host's error number when `status` is [`Status::Io`]. On RDMA with
+    /// [`Status::Closed`]: the NIC's `ibv_wc_status` for this operation, if
+    /// its failure is what ended the connection.
     pub errno: u32,
 }
 
@@ -231,6 +290,21 @@ mod tests {
                 len: u32::MAX,
             },
             Op::Close { conn: 5 },
+            Op::RdmaConnect { addr, port: 9201 },
+            Op::SendMessage {
+                offset: 64,
+                len: 32,
+            },
+            Op::ReceiveMessage {
+                offset: 1 << 20,
+                len: 4096,
+            },
+            Op::Write {
+                offset: 8192,
+                len: u32::MAX,
+                remote: u64::MAX - 7,
+            },
+            Op::RdmaClose,
         ] {
             let request = Request {
                 tag: 0x0102_0304_0506_0708,
@@ -249,7 +323,7 @@ mod tests {
             op: Op::Close { conn: 1 },
         }
         .encode();
-        for opcode in [0u32, 7, u32::MAX] {
+        for opcode in [0u32, 12, u32::MAX] {
             put(&mut desc.payload, CODE, opcode.to_ne_bytes());
             assert_eq!(Request::decode(&desc), Err(99));
         }
