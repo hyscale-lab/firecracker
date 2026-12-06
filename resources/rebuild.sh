@@ -53,6 +53,10 @@ function build_ci_rootfs {
     local IMAGE_NAME=$1
     local SETUP_SCRIPT=$2
     prepare_docker
+    # The nested daemon cannot see the host daemon's cached images.
+    if [ -f "$GIT_ROOT_DIR/build/rootfs-images.tar" ]; then
+        docker load -i "$GIT_ROOT_DIR/build/rootfs-images.tar"
+    fi
     build_rootfs "$IMAGE_NAME" "$OUTPUT_DIR" "$PWD/rootfs/overlay" "$SETUP_SCRIPT"
 }
 
