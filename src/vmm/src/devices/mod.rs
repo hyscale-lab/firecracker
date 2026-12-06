@@ -14,7 +14,7 @@ pub mod legacy;
 pub mod pci;
 pub mod pseudo;
 pub mod virtio;
-pub mod vortex;
+pub mod nexus;
 
 use crate::devices::virtio::net::metrics::NetDeviceMetrics;
 use crate::devices::virtio::queue::{InvalidAvailIdx, QueueError};

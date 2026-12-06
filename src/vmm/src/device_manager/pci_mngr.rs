@@ -32,15 +32,15 @@ use crate::devices::virtio::vsock::persist::{
     VsockConstructorArgs, VsockState, VsockUdsConstructorArgs,
 };
 use crate::devices::virtio::vsock::{Vsock, VsockUnixBackend};
-use crate::devices::vortex::persist::VortexState;
-use crate::devices::vortex::{REGS_BAR_SIZE, VortexDevice, VortexError};
+use crate::devices::nexus::persist::NexusState;
+use crate::devices::nexus::{REGS_BAR_SIZE, NexusDevice, NexusError};
 use crate::logger::{debug, warn};
 use crate::pci::PciSBDF;
 use crate::pci::bus::PciRootError;
 use crate::resources::VmResources;
 use crate::snapshot::Persist;
 use crate::vmm_config::memory_hotplug::MemoryHotplugConfig;
-use crate::vmm_config::vortex::VortexConfig;
+use crate::vmm_config::nexus::NexusConfig;
 use crate::vstate::bus::BusError;
 use crate::vstate::interrupts::InterruptError;
 use crate::vstate::memory::GuestMemoryMmap;
@@ -52,8 +52,8 @@ pub struct PciDevices {
     pub pci_segment: PciSegment,
     /// All VirtIO PCI devices of the system
     pub virtio_devices: HashMap<VirtioDeviceId, Arc<Mutex<VirtioPciDevice>>>,
-    /// The Vortex channel endpoints, by id. They are not virtio devices.
-    pub vortex_devices: HashMap<String, Arc<Mutex<VortexDevice>>>,
+    /// The Nexus channel endpoints, by id. They are not virtio devices.
+    pub nexus_devices: HashMap<String, Arc<Mutex<NexusDevice>>>,
 }
 
 #[derive(Debug, thiserror::Error, displaydoc::Display)]
@@ -72,8 +72,8 @@ pub enum PciManagerError {
     VirtioPciDevice(#[from] VirtioPciDeviceError),
     /// KVM error: {0}
     Kvm(#[from] vmm_sys_util::errno::Error),
-    /// Vortex endpoint error: {0}
-    Vortex(#[from] VortexError),
+    /// Nexus endpoint error: {0}
+    Nexus(#[from] NexusError),
 }
 
 impl PciDevices {
@@ -85,29 +85,29 @@ impl PciDevices {
         Ok(Self {
             pci_segment,
             virtio_devices: HashMap::new(),
-            vortex_devices: HashMap::new(),
+            nexus_devices: HashMap::new(),
         })
     }
 
-    /// Attaches an unbound Vortex channel endpoint: on the PCI bus for its configuration space
+    /// Attaches an unbound Nexus channel endpoint: on the PCI bus for its configuration space
     /// and on the MMIO bus for its register BAR. Its other BARs are memory slots, which
-    /// [`VortexDevice::bind`] installs.
-    pub(crate) fn attach_vortex_device(
+    /// [`NexusDevice::bind`] installs.
+    pub(crate) fn attach_nexus_device(
         &mut self,
         vm: &Arc<KvmVm>,
-        config: VortexConfig,
-    ) -> Result<Arc<Mutex<VortexDevice>>, PciManagerError> {
+        config: NexusConfig,
+    ) -> Result<Arc<Mutex<NexusDevice>>, PciManagerError> {
         let sbdf = self.pci_segment.next_device_sbdf()?;
-        let device = VortexDevice::new(vm, config, sbdf)?;
-        self.add_vortex_device(vm, device)
+        let device = NexusDevice::new(vm, config, sbdf)?;
+        self.add_nexus_device(vm, device)
     }
 
     /// Puts a new or restored endpoint on the two buses.
-    fn add_vortex_device(
+    fn add_nexus_device(
         &mut self,
         vm: &KvmVm,
-        device: VortexDevice,
-    ) -> Result<Arc<Mutex<VortexDevice>>, PciManagerError> {
+        device: NexusDevice,
+    ) -> Result<Arc<Mutex<NexusDevice>>, PciManagerError> {
         let (id, sbdf, regs_addr) = (
             device.config().id.clone(),
             device.sbdf(),
@@ -122,7 +122,7 @@ impl PciDevices {
         vm.common
             .mmio_bus
             .insert(device.clone(), regs_addr, REGS_BAR_SIZE)?;
-        self.vortex_devices.insert(id, device.clone());
+        self.nexus_devices.insert(id, device.clone());
         Ok(device)
     }
 
@@ -380,8 +380,8 @@ pub struct PciDevicesState {
     pub pmem_devices: Vec<VirtioDeviceState<PmemState>>,
     /// Memory device state.
     pub memory_device: Option<VirtioDeviceState<VirtioMemState>>,
-    /// Vortex channel endpoint states, without their bindings.
-    pub vortex_devices: Vec<VortexState>,
+    /// Nexus channel endpoint states, without their bindings.
+    pub nexus_devices: Vec<NexusState>,
 }
 
 pub struct PciDevicesConstructorArgs<'a> {
@@ -545,8 +545,8 @@ impl<'a> Persist<'a> for PciDevices {
             }
         }
 
-        state.vortex_devices = self
-            .vortex_devices
+        state.nexus_devices = self
+            .nexus_devices
             .values()
             .map(|device| device.lock().expect("Poisoned lock").save())
             .collect();
@@ -742,16 +742,16 @@ impl<'a> Persist<'a> for PciDevices {
 
         // The endpoints come back unbound: the manager binds each to new objects before it
         // resumes the VM.
-        for vortex_state in &state.vortex_devices {
-            let device = VortexDevice::restore(constructor_args.vm.clone(), vortex_state)?;
-            pci_devices.add_vortex_device(constructor_args.vm, device)?;
+        for nexus_state in &state.nexus_devices {
+            let device = NexusDevice::restore(constructor_args.vm.clone(), nexus_state)?;
+            pci_devices.add_nexus_device(constructor_args.vm, device)?;
         }
 
         // After PCI devices are restored, we must set up the GSI routes (one KVM_SET_GSI_ROUTING call for all vectors),
         // and enable all unmasked vectors (one kvm_irqfd call per vector).
         // Ordering: routing must be set before IRQFDs to avoid kernel panics on
         // older AMD/SVM hosts (see kernel commit a80ced6ea514).
-        if !pci_devices.virtio_devices.is_empty() || !pci_devices.vortex_devices.is_empty() {
+        if !pci_devices.virtio_devices.is_empty() || !pci_devices.nexus_devices.is_empty() {
             constructor_args
                 .vm
                 .set_gsi_routes()
@@ -762,7 +762,7 @@ impl<'a> Persist<'a> for PciDevices {
                 dev.enable_unmasked_vectors()
                     .map_err(PciManagerError::from)?;
             }
-            for device in pci_devices.vortex_devices.values() {
+            for device in pci_devices.nexus_devices.values() {
                 let device = device.lock().expect("Poisoned lock");
                 device
                     .enable_unmasked_vectors()

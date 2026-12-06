@@ -1,5 +1,5 @@
 #!/bin/sh
-# Init of a Vortex backend VM, named on the kernel command line as
+# Init of a Nexus backend VM, named on the kernel command line as
 # init=/usr/sbin/overlay-init. The root drive is read-only and every clone of
 # the backend VM template shares it. This puts a RAM overlay over it and
 # starts the real init there, so a write to / stays in the VM's own memory

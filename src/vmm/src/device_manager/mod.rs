@@ -48,7 +48,7 @@ use crate::devices::virtio::pmem::device::Pmem;
 use crate::devices::virtio::pmem::persist::PmemPersistError;
 use crate::devices::virtio::rng::persist::EntropyPersistError;
 use crate::devices::virtio::vsock::{VsockError, VsockUnixBackendError};
-use crate::devices::vortex::{Objects, VortexError};
+use crate::devices::nexus::{Objects, NexusError};
 use crate::logger::info;
 use crate::nitro_enclave::enclave_vm::EnclaveVm;
 use crate::rate_limiter::TokenBucket;
@@ -61,7 +61,7 @@ use crate::vmm_config::drive::{BlockDeviceConfig, DriveError};
 use crate::vmm_config::mmds::MmdsConfigError;
 use crate::vmm_config::net::{NetBuilder, NetworkInterfaceConfig, NetworkInterfaceError};
 use crate::vmm_config::pmem::{PmemConfig, PmemConfigError};
-use crate::vmm_config::vortex::{VortexBindConfig, VortexConfig, VortexConfigError};
+use crate::vmm_config::nexus::{NexusBindConfig, NexusConfig, NexusConfigError};
 use crate::vstate::bus::BusError;
 use crate::vstate::memory::GuestMemoryMmap;
 use crate::vstate::vm::{KvmVm, Vm};
@@ -286,32 +286,32 @@ impl DeviceManager {
         }
     }
 
-    /// Attaches a Vortex channel endpoint and binds it to `objects`, if it has any yet.
-    pub(crate) fn attach_vortex_device(
+    /// Attaches a Nexus channel endpoint and binds it to `objects`, if it has any yet.
+    pub(crate) fn attach_nexus_device(
         &mut self,
         vm: &Vm,
-        config: VortexConfig,
+        config: NexusConfig,
         objects: Option<Objects>,
     ) -> Result<(), AttachDeviceError> {
         let vm = vm.as_kvm().ok_or(AttachDeviceError::NotSupported)?;
         let VirtioDevices::Pci(pci_devices) = &mut self.virtio_devices else {
-            return Err(PciManagerError::Vortex(VortexError::PciDisabled).into());
+            return Err(PciManagerError::Nexus(NexusError::PciDisabled).into());
         };
-        let device = pci_devices.attach_vortex_device(vm, config)?;
+        let device = pci_devices.attach_nexus_device(vm, config)?;
         if let Some(objects) = objects {
             let mut device = device.lock().expect("Poisoned lock");
-            device.bind(objects).map_err(PciManagerError::Vortex)?;
+            device.bind(objects).map_err(PciManagerError::Nexus)?;
         }
         Ok(())
     }
 
-    /// Binds a Vortex channel endpoint of the running VM to the objects that `bind` names.
-    pub fn bind_vortex_device(&self, bind: &VortexBindConfig) -> Result<(), VortexConfigError> {
+    /// Binds a Nexus channel endpoint of the running VM to the objects that `bind` names.
+    pub fn bind_nexus_device(&self, bind: &NexusBindConfig) -> Result<(), NexusConfigError> {
         let device = match &self.virtio_devices {
-            VirtioDevices::Pci(pci_devices) => pci_devices.vortex_devices.get(&bind.id),
+            VirtioDevices::Pci(pci_devices) => pci_devices.nexus_devices.get(&bind.id),
             _ => None,
         }
-        .ok_or_else(|| VortexConfigError::NoSuchEndpoint(bind.id.clone()))?;
+        .ok_or_else(|| NexusConfigError::NoSuchEndpoint(bind.id.clone()))?;
         let mut device = device.lock().expect("Poisoned lock");
         let objects = Objects::receive(&bind.socket_path, device.config())?;
         Ok(device.bind(objects)?)
@@ -739,8 +739,8 @@ pub enum DevicePersistError {
     Pmem(#[from] PmemPersistError),
     /// virtio-mem: {0}
     VirtioMem(#[from] VirtioMemPersistError),
-    /// Vortex endpoint: {0}
-    Vortex(#[from] VortexConfigError),
+    /// Nexus endpoint: {0}
+    Nexus(#[from] NexusConfigError),
     /// Could not activate device: {0}
     DeviceActivation(#[from] ActivateError),
     /// Resource allocator error: {0}

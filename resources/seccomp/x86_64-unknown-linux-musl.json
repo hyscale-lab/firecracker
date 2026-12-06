@@ -492,7 +492,7 @@
             },
             {
                 "syscall": "socket",
-                "comment": "Used by the Vortex relay to create a TCP socket for a Connect or a Listen",
+                "comment": "Used by the Nexus relay to create a TCP socket for a Connect or a Listen",
                 "args": [
                     {
                         "index": 0,
@@ -518,7 +518,7 @@
             },
             {
                 "syscall": "setsockopt",
-                "comment": "Used by the Vortex relay's Listen: the standard library sets SO_REUSEADDR on a listener",
+                "comment": "Used by the Nexus relay's Listen: the standard library sets SO_REUSEADDR on a listener",
                 "args": [
                     {
                         "index": 1,
@@ -538,15 +538,15 @@
             },
             {
                 "syscall": "bind",
-                "comment": "Used by the Vortex relay's Listen"
+                "comment": "Used by the Nexus relay's Listen"
             },
             {
                 "syscall": "listen",
-                "comment": "Used by the Vortex relay's Listen"
+                "comment": "Used by the Nexus relay's Listen"
             },
             {
                 "syscall": "shutdown",
-                "comment": "Used by the Vortex relay to end what waits on a socket, at a Close or a deadline",
+                "comment": "Used by the Nexus relay to end what waits on a socket, at a Close or a deadline",
                 "args": [
                     {
                         "index": 1,
@@ -559,7 +559,7 @@
             },
             {
                 "syscall": "ioctl",
-                "comment": "Used by the Vortex relay for every command to its RDMA device: creating and destroying a protection domain, a memory registration, a completion queue and a queue pair. Sends, receives and polls make no system call",
+                "comment": "Used by the Nexus relay for every command to its RDMA device: creating and destroying a protection domain, a memory registration, a completion queue and a queue pair. Sends, receives and polls make no system call",
                 "args": [
                     {
                         "index": 1,
@@ -572,19 +572,19 @@
             },
             {
                 "syscall": "openat",
-                "comment": "Used by the Vortex relay when it opens its RDMA device: libibverbs opens the sysfs files of a device relative to its directory"
+                "comment": "Used by the Nexus relay when it opens its RDMA device: libibverbs opens the sysfs files of a device relative to its directory"
             },
             {
                 "syscall": "getdents64",
-                "comment": "Used by the Vortex relay when it opens its RDMA device: libibverbs lists /sys/class/infiniband_verbs to find it"
+                "comment": "Used by the Nexus relay when it opens its RDMA device: libibverbs lists /sys/class/infiniband_verbs to find it"
             },
             {
                 "syscall": "getuid",
-                "comment": "Used by the Vortex relay when it opens its RDMA device: libibverbs compares the real and the effective user before it reads its environment"
+                "comment": "Used by the Nexus relay when it opens its RDMA device: libibverbs compares the real and the effective user before it reads its environment"
             },
             {
                 "syscall": "geteuid",
-                "comment": "Used by the Vortex relay when it opens its RDMA device: libibverbs compares the real and the effective user before it reads its environment"
+                "comment": "Used by the Nexus relay when it opens its RDMA device: libibverbs compares the real and the effective user before it reads its environment"
             },
             {
                 "syscall": "sendto",

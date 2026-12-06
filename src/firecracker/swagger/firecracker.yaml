@@ -922,14 +922,14 @@ paths:
           schema:
             $ref: "#/definitions/Error"
 
-  /vortex/{id}:
+  /nexus/{id}:
     put:
-      summary: Declares a Vortex channel endpoint. Pre-boot only.
+      summary: Declares a Nexus channel endpoint. Pre-boot only.
       description:
         Declares a channel endpoint with the ID specified by the id parameter, and the sizes
         of its regions. An endpoint with that ID is replaced and loses its binding.
         Needs the PCI transport.
-      operationId: putGuestVortexByID
+      operationId: putGuestNexusByID
       parameters:
         - name: id
           in: path
@@ -941,7 +941,7 @@ paths:
           description: Channel endpoint properties
           required: true
           schema:
-            $ref: "#/definitions/Vortex"
+            $ref: "#/definitions/Nexus"
       responses:
         204:
           description: Channel endpoint declared
@@ -954,7 +954,7 @@ paths:
           schema:
             $ref: "#/definitions/Error"
     patch:
-      summary: Binds a Vortex channel endpoint. Pre-boot and post-boot.
+      summary: Binds a Nexus channel endpoint. Pre-boot and post-boot.
       description:
         Connects to a Unix socket and receives, in one message, five descriptors in this
         order. The endpoint's control region, the peer's control region and the shared
@@ -962,7 +962,7 @@ paths:
         interrupts the guest when the peer writes it; the doorbell event, which is
         signalled when the guest writes the doorbell register. They replace the ones the
         endpoint was bound to. Before boot they take effect when the microVM starts.
-      operationId: patchGuestVortexByID
+      operationId: patchGuestNexusByID
       parameters:
         - name: id
           in: path
@@ -974,7 +974,7 @@ paths:
           description: Where to receive the descriptors
           required: true
           schema:
-            $ref: "#/definitions/VortexBind"
+            $ref: "#/definitions/NexusBind"
       responses:
         204:
           description: Channel endpoint bound
@@ -987,9 +987,9 @@ paths:
           schema:
             $ref: "#/definitions/Error"
 
-  /vortex-relay:
+  /nexus-relay:
     put:
-      summary: Creates the Vortex relay of this process. Post-boot only, once.
+      summary: Creates the Nexus relay of this process. Post-boot only, once.
       description:
         Creates the relay, which opens TCP sockets for the guest and moves bytes between
         them and a wire buffer. Connects to a Unix socket and receives, in one message, the
@@ -998,14 +998,14 @@ paths:
         object; the event that wakes the relay, which is the endpoint's doorbell event;
         the event that wakes the guest, which is the endpoint's wakeup event. The relay
         lives as long as the process and is not part of a snapshot.
-      operationId: putVortexRelay
+      operationId: putNexusRelay
       parameters:
         - name: body
           in: body
           description: Relay properties
           required: true
           schema:
-            $ref: "#/definitions/VortexRelay"
+            $ref: "#/definitions/NexusRelay"
       responses:
         204:
           description: Relay created
@@ -2181,10 +2181,10 @@ definitions:
         description: Firecracker build version.
         type: string
 
-  Vortex:
+  Nexus:
     type: object
     description:
-      Declares one endpoint of a Vortex channel. The guest sees a PCI device with the
+      Declares one endpoint of a Nexus channel. The guest sees a PCI device with the
       endpoint's control region, its peer's control region, which it cannot write, and a
       shared region.
     required:
@@ -2205,10 +2205,10 @@ definitions:
         description:
           Size in bytes of the shared region. A non-zero multiple of the page size.
 
-  VortexBind:
+  NexusBind:
     type: object
     description:
-      Names the Unix socket on which a Vortex channel endpoint receives its memory
+      Names the Unix socket on which a Nexus channel endpoint receives its memory
       objects and events.
     required:
       - id
@@ -2223,10 +2223,10 @@ definitions:
         description:
           Path of the Unix socket, as Firecracker sees it. A process must be listening on it.
 
-  VortexRelay:
+  NexusRelay:
     type: object
     description:
-      Defines the Vortex relay of a process.
+      Defines the Nexus relay of a process.
     required:
       - socket_path
       - ring_len
@@ -2254,13 +2254,13 @@ definitions:
         $ref: "#/definitions/RateLimiter"
         description: Limits the bytes and the operations of receives.
       rdma:
-        $ref: "#/definitions/VortexRdma"
+        $ref: "#/definitions/NexusRdma"
         description: The RDMA device of the relay. Without it the relay does TCP only.
 
-  VortexRdma:
+  NexusRdma:
     type: object
     description:
-      The RDMA device that a Vortex relay opens when it is created, and registers its wire
+      The RDMA device that a Nexus relay opens when it is created, and registers its wire
       buffer with. The device node and the sysfs files of the device must be in the jail.
     required:
       - device

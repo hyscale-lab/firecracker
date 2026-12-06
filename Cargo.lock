@@ -1696,8 +1696,8 @@ dependencies = [
  "vm-memory",
  "vm-superio",
  "vmm-sys-util",
- "vortex-channel",
- "vortex-rdma",
+ "nexus-channel",
+ "nexus-rdma",
  "zerocopy",
 ]
 
@@ -1714,14 +1714,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "vortex-channel"
+name = "nexus-channel"
 version = "0.1.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
-name = "vortex-rdma"
+name = "nexus-rdma"
 version = "0.1.0"
 dependencies = [
  "libc",

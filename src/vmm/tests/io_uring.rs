@@ -403,7 +403,7 @@ fn test_read() {
     assert_eq!(buf, &init_contents[..]);
 }
 
-/// The socket operations, on a ring made as the Vortex relay makes its own:
+/// The socket operations, on a ring made as the Nexus relay makes its own:
 /// restricted to fixed files, with a table that starts empty and is filled
 /// one slot at a time.
 #[test]

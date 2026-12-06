@@ -19,6 +19,6 @@ pub mod pmem;
 pub mod serial;
 pub mod snapshot;
 pub mod version;
-pub mod vortex;
+pub mod nexus;
 pub mod vsock;
 pub use micro_http::{Body, Method, StatusCode};
