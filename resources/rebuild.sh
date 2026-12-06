@@ -233,7 +233,7 @@ function vmlinux_split_debuginfo {
     objcopy --only-keep-debug $VMLINUX_ORIG $DEBUGINFO
     objcopy --preserve-dates --strip-debug --add-gnu-debuglink=$DEBUGINFO $VMLINUX
     # gdb does not support compressed files, but compress them because they are huge
-    gzip -v $DEBUGINFO
+    gzip -fv $DEBUGINFO
 }
 
 function build_al_kernels {

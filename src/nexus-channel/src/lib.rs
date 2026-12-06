@@ -19,7 +19,7 @@ pub mod relay;
 mod rings;
 
 pub use device::Device;
-pub use endpoint::Endpoint;
+pub use endpoint::{Endpoint, ReceivedChunk, Sender};
 pub use layout::{
     Ctrl, DESC_MORE, DESC_SIZE, Desc, PAYLOAD_LEN, RING_OFFSET, Ring, chunk_range, ctrl_len,
     ring_count,

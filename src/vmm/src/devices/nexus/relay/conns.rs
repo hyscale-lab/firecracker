@@ -128,7 +128,28 @@ pub(super) fn tcp_socket() -> io::Result<OwnedFd> {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: socket() returned a new descriptor that nothing else owns.
-    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    let sock = unsafe { OwnedFd::from_raw_fd(fd) };
+    tcp_nodelay(&sock)?;
+    Ok(sock)
+}
+
+/// Disable Nagle on both outgoing sockets and newly accepted streams.
+pub(super) fn tcp_nodelay(sock: &OwnedFd) -> io::Result<()> {
+    let enabled: libc::c_int = 1;
+    // SAFETY: `enabled` is a valid c_int for the duration of setsockopt.
+    let result = unsafe {
+        libc::setsockopt(
+            sock.as_raw_fd(),
+            libc::IPPROTO_TCP,
+            libc::TCP_NODELAY,
+            (&enabled as *const libc::c_int).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
+    if result < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 // AF_INET is 2; libc has it as an i32.
@@ -141,5 +162,23 @@ pub(super) fn sockaddr(addr: Ipv4Addr, port: u16) -> libc::sockaddr_in {
             s_addr: u32::from(addr).to_be(),
         },
         sin_zero: [0; 8],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{TcpListener, TcpStream};
+
+    use super::*;
+
+    #[test]
+    fn outgoing_and_accepted_tcp_sockets_disable_nagle() {
+        let socket = TcpStream::from(tcp_socket().unwrap());
+        assert!(socket.nodelay().unwrap());
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let accepted = OwnedFd::from(listener.accept().unwrap().0);
+        tcp_nodelay(&accepted).unwrap();
+        assert!(TcpStream::from(accepted).nodelay().unwrap());
     }
 }

@@ -10,6 +10,10 @@ use crate::layout::{DESC_MORE, Desc, PAYLOAD_LEN, Ring, chunk_range};
 use crate::map::Region;
 use crate::rings::{Rings, Stats, Wake, invalid, timed_out};
 
+#[path = "sender.rs"]
+mod sender;
+pub use sender::Sender;
+
 /// One end of a channel.
 #[derive(Debug)]
 pub struct Endpoint {
@@ -49,75 +53,36 @@ impl Endpoint {
         self.rings.stats
     }
 
-    /// Sends `body` as chunks, each submission carrying `payload`. Returns
-    /// once the peer has completed every chunk, so the data area is free for
-    /// the next body in either direction. After an error, do not send again:
-    /// completions of this body may still arrive.
+    /// Begins a body of exactly `total` bytes. Finish it before starting
+    /// another body in either direction. After an error or unfinished sender,
+    /// discard the channel: some submissions may still be in flight.
+    pub fn send_stream(
+        &mut self,
+        payload: &[u8; PAYLOAD_LEN],
+        total: usize,
+        deadline: Instant,
+    ) -> Sender<'_> {
+        Sender::new(self, *payload, total, deadline)
+    }
+
+    /// Sends a body and waits until every chunk has been completed.
+    /// After an error, discard the channel: completions may still arrive.
     pub fn send_body(
         &mut self,
         payload: &[u8; PAYLOAD_LEN],
         body: &[u8],
         deadline: Instant,
     ) -> io::Result<()> {
-        let area = self.data.size();
-        // Body bytes submitted, and body bytes the peer has returned as
-        // credit. Chunks are laid end to end around the data area and credit
-        // returns in order, so the bytes in flight are [credited, sent)
-        // modulo `area`.
-        let (mut sent, mut credited) = (0, 0);
-        let mut more = true; // false once the body's last chunk is submitted
-        loop {
-            if let Some(done) = self.rings.peek(Ring::Comp)? {
-                // Check on peer data: credit beyond what is in flight would
-                // break the byte accounting that places the next chunk.
-                let credit = done.credit as usize;
-                if credit > sent - credited {
-                    return Err(invalid(format!(
-                        "peer returned more credit than is in flight: {credit} of {} bytes",
-                        sent - credited
-                    )));
-                }
-                credited += credit;
-                self.rings.consume(Ring::Comp);
-                continue;
-            }
-            let pending = self.rings.pending();
-            if !more && pending == 0 {
-                return Ok(());
-            }
-            let offset = sent % area;
-            // A chunk is contiguous: it stops at the end of the data area.
-            let len = (body.len() - sent).min(self.chunk).min(area - offset);
-            if more && pending < self.rings.ring_len() && len <= area - (sent - credited) {
-                self.data.write(offset, &body[sent..sent + len]);
-                sent += len;
-                more = sent < body.len();
-                self.rings.submit(Desc {
-                    offset: offset as u64,
-                    len: u32::try_from(len).expect("a chunk is at most `chunk`, a u32"),
-                    flags: if more { DESC_MORE } else { 0 },
-                    payload: *payload,
-                    ..Desc::ZERO
-                })?;
-            } else {
-                self.rings.wait(Ring::Comp, deadline)?;
-            }
-        }
+        let mut sender = self.send_stream(payload, body.len(), deadline);
+        sender.send_piece(body)?;
+        sender.finish()
     }
 
-    /// Receives one body into `body` and returns the payload of its last
-    /// submission. Fails if the body would exceed `limit` bytes. An error
-    /// leaves the offending submission unconsumed and uncompleted.
-    pub fn recv_body(
-        &mut self,
-        body: &mut Vec<u8>,
-        limit: usize,
-        deadline: Instant,
-    ) -> io::Result<[u8; PAYLOAD_LEN]> {
-        body.clear();
+    /// Receives one copied, validated descriptor without returning its credit.
+    /// `limit` bounds the remaining body bytes. An error leaves the offending
+    /// submission unconsumed. Complete the chunk after using its bytes.
+    pub fn recv_chunk(&mut self, limit: usize, deadline: Instant) -> io::Result<ReceivedChunk<'_>> {
         loop {
-            // Check on peer data: a peer that always has a submission ready
-            // keeps us out of `wait`, so the deadline is checked per chunk.
             if Instant::now() >= deadline {
                 return Err(timed_out());
             }
@@ -125,9 +90,8 @@ impl Endpoint {
                 self.rings.wait(Ring::Sub, deadline)?;
                 continue;
             };
-            // `desc` is our copy. Every check and use below is on the copy,
-            // so the peer cannot change a value after we checked it.
-            // Check on peer data: the chunk must lie inside the data area.
+            // Only this private copy is used after validation, even if the
+            // peer rewrites the descriptor in its control region.
             let Some(range) = chunk_range(desc.offset, desc.len, self.data.size()) else {
                 return Err(invalid(format!(
                     "peer chunk at offset {} of {} bytes is outside the data area of {} bytes",
@@ -136,24 +100,142 @@ impl Endpoint {
                     self.data.size()
                 )));
             };
-            // Check on peer data: the peer decides when a body ends, so the
-            // caller bounds how much memory it can make us allocate.
-            if range.len() > limit - body.len() {
+            if range.len() > limit {
                 return Err(invalid(format!(
-                    "peer body exceeds the limit of {limit} bytes"
+                    "peer body exceeds the limit of {limit} remaining bytes"
                 )));
             }
+            return Ok(ReceivedChunk {
+                endpoint: self,
+                desc,
+                offset: range.start,
+            });
+        }
+    }
+
+    /// Receives a body into an existing private buffer, requiring its exact
+    /// length. Each byte is copied once, without per-chunk initialization.
+    pub fn recv_body_into(
+        &mut self,
+        body: &mut [u8],
+        deadline: Instant,
+    ) -> io::Result<[u8; PAYLOAD_LEN]> {
+        let mut received = 0;
+        loop {
+            let chunk = self.recv_chunk(body.len() - received, deadline)?;
+            let end = received + chunk.len();
+            if !chunk.more() && end != body.len() {
+                return Err(invalid(format!(
+                    "peer body ended at {end}, expected {} bytes",
+                    body.len()
+                )));
+            }
+            chunk.read_into(&mut body[received..end])?;
+            let (more, payload) = (chunk.more(), chunk.payload());
+            chunk.complete()?;
+            received = end;
+            if !more {
+                return Ok(payload);
+            }
+        }
+    }
+
+    /// Receives one body, bounded by `limit`, and returns its last payload.
+    /// An error leaves the offending submission unconsumed and uncompleted.
+    pub fn recv_body(
+        &mut self,
+        body: &mut Vec<u8>,
+        limit: usize,
+        deadline: Instant,
+    ) -> io::Result<[u8; PAYLOAD_LEN]> {
+        body.clear();
+        loop {
+            let chunk = self.recv_chunk(limit - body.len(), deadline)?;
             let start = body.len();
-            body.resize(start + range.len(), 0);
-            self.data.read(range.start, &mut body[start..]);
-            self.rings.consume(Ring::Sub);
-            self.rings.complete(Desc {
-                credit: desc.len,
-                ..Desc::ZERO
-            })?;
-            if desc.flags & DESC_MORE == 0 {
-                return Ok(desc.payload);
+            body.resize(start + chunk.len(), 0);
+            chunk.read_into(&mut body[start..])?;
+            let (more, payload) = (chunk.more(), chunk.payload());
+            chunk.complete()?;
+            if !more {
+                return Ok(payload);
             }
         }
     }
 }
+
+/// A received chunk holds its credit until [`Self::complete`]. Shared bytes
+/// are copied, never borrowed. Dropping it leaves the submission unconsumed.
+#[derive(Debug)]
+pub struct ReceivedChunk<'a> {
+    endpoint: &'a mut Endpoint,
+    desc: Desc,
+    offset: usize,
+}
+
+impl ReceivedChunk<'_> {
+    /// Bytes in this chunk.
+    pub fn len(&self) -> usize {
+        self.desc.len as usize
+    }
+    /// Whether this chunk carries no bytes.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    /// Whether more chunks follow in this body.
+    pub fn more(&self) -> bool {
+        self.desc.flags & DESC_MORE != 0
+    }
+    /// The payload of the copied descriptor.
+    pub fn payload(&self) -> [u8; PAYLOAD_LEN] {
+        self.desc.payload
+    }
+
+    /// Copies the complete chunk into private memory of exactly its length.
+    pub fn read_into(&self, out: &mut [u8]) -> io::Result<()> {
+        if out.len() != self.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "buffer length differs from chunk length",
+            ));
+        }
+        self.endpoint.data.read(self.offset, out);
+        Ok(())
+    }
+
+    /// Copies the chunk directly to another shared region.
+    pub fn copy_to(&self, destination: &Region, offset: usize) -> io::Result<()> {
+        self.copy_range_to(0, destination, offset, self.len())
+    }
+
+    /// Copies part of the chunk when a downstream range is smaller than it.
+    pub fn copy_range_to(
+        &self,
+        start: usize,
+        destination: &Region,
+        offset: usize,
+        len: usize,
+    ) -> io::Result<()> {
+        if start > self.len() || len > self.len() - start {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "copy is outside the received chunk",
+            ));
+        }
+        self.endpoint
+            .data
+            .copy_to(self.offset + start, destination, offset, len)
+    }
+
+    /// Returns credit only after the caller has finished using the chunk.
+    pub fn complete(self) -> io::Result<()> {
+        self.endpoint.rings.consume(Ring::Sub);
+        self.endpoint.rings.complete(Desc {
+            credit: self.desc.len,
+            ..Desc::ZERO
+        })
+    }
+}
+
+#[cfg(test)]
+#[path = "endpoint_tests.rs"]
+mod tests;

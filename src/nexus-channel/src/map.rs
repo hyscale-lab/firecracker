@@ -70,6 +70,31 @@ impl Region {
         // `src` is private memory, so the two do not overlap.
         unsafe { ptr::copy_nonoverlapping(src.as_ptr(), self.ptr.add(offset), src.len()) }
     }
+
+    /// Copies bytes directly between mappings, checking both ranges first.
+    /// The destination must be writable. No shared bytes are borrowed.
+    pub fn copy_to(
+        &self,
+        offset: usize,
+        destination: &Region,
+        target: usize,
+        len: usize,
+    ) -> io::Result<()> {
+        if offset > self.len
+            || len > self.len - offset
+            || target > destination.len
+            || len > destination.len - target
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "copy is outside a shared region",
+            ));
+        }
+        // SAFETY: both ranges were checked above. `copy` permits overlap,
+        // including a copy within the same mapping; neither range is borrowed.
+        unsafe { ptr::copy(self.ptr.add(offset), destination.ptr.add(target), len) };
+        Ok(())
+    }
 }
 
 impl Drop for Region {

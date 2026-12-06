@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use nexus_channel::relay::{Reply, Status};
 
 use super::Relay;
-use super::conns::{Kind, Waiting};
+use super::conns::{Kind, Waiting, tcp_nodelay};
 use super::rdma::Rdma;
 use super::uring::Dir;
 use crate::logger::error;
@@ -78,6 +78,7 @@ impl Relay {
                 // SAFETY: the accept returned this descriptor as new and
                 // open, and nothing else owns it.
                 let sock = unsafe { OwnedFd::from_raw_fd(fd) };
+                tcp_nodelay(&sock).map_err(|err| super::ops::os_failure(&err))?;
                 // Without a free number the socket is dropped: closed.
                 self.open(sock, Kind::Stream)
             });

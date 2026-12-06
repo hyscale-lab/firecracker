@@ -537,6 +537,33 @@
                 ]
             },
             {
+                "syscall": "setsockopt",
+                "comment": "Used by the Nexus relay to set TCP_NODELAY on outgoing and accepted sockets",
+                "args": [
+                    {
+                        "index": 1,
+                        "type": "dword",
+                        "op": "eq",
+                        "val": 6,
+                        "comment": "libc::IPPROTO_TCP"
+                    },
+                    {
+                        "index": 2,
+                        "type": "dword",
+                        "op": "eq",
+                        "val": 1,
+                        "comment": "libc::TCP_NODELAY"
+                    },
+                    {
+                        "index": 4,
+                        "type": "dword",
+                        "op": "eq",
+                        "val": 4,
+                        "comment": "sizeof(int)"
+                    }
+                ]
+            },
+            {
                 "syscall": "bind",
                 "comment": "Used by the Nexus relay's Listen"
             },
