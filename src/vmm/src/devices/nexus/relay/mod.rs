@@ -37,15 +37,15 @@ use std::time::{Duration, Instant};
 
 use conns::Table;
 use event_manager::{EventOps, Events, MutEventSubscriber};
+use nexus_channel::relay::{Op, Reply, Request, Status};
+use nexus_channel::{Region, Ring, Rings, Wake, ring_eventfd};
 use rdma::{Rdma, State};
 use uring::{Dir, Sockets};
 use utils::time::TimerFd;
 use vmm_sys_util::epoll::EventSet;
 use vmm_sys_util::eventfd::EventFd;
-use nexus_channel::relay::{Op, Reply, Request, Status};
-use nexus_channel::{Region, Ring, Rings, Wake, ring_eventfd};
 
-use super::{Objects, NexusError};
+use super::{NexusError, Objects};
 use crate::io_uring::IoUringError;
 use crate::logger::{error, info};
 use crate::rate_limiter::RateLimiter;

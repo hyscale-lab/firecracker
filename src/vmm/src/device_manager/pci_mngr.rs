@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use super::persist::MmdsState;
 use crate::EventManager;
 use crate::device_manager::DevicePersistError;
+use crate::devices::nexus::persist::NexusState;
+use crate::devices::nexus::{NexusDevice, NexusError, REGS_BAR_SIZE};
 use crate::devices::pci::PciSegment;
 use crate::devices::virtio::balloon::Balloon;
 use crate::devices::virtio::balloon::persist::{BalloonConstructorArgs, BalloonState};
@@ -32,8 +34,6 @@ use crate::devices::virtio::vsock::persist::{
     VsockConstructorArgs, VsockState, VsockUdsConstructorArgs,
 };
 use crate::devices::virtio::vsock::{Vsock, VsockUnixBackend};
-use crate::devices::nexus::persist::NexusState;
-use crate::devices::nexus::{REGS_BAR_SIZE, NexusDevice, NexusError};
 use crate::logger::{debug, warn};
 use crate::pci::PciSBDF;
 use crate::pci::bus::PciRootError;

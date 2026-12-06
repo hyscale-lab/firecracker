@@ -11,10 +11,10 @@ use std::io;
 
 pub mod acpi;
 pub mod legacy;
+pub mod nexus;
 pub mod pci;
 pub mod pseudo;
 pub mod virtio;
-pub mod nexus;
 
 use crate::devices::virtio::net::metrics::NetDeviceMetrics;
 use crate::devices::virtio::queue::{InvalidAvailIdx, QueueError};

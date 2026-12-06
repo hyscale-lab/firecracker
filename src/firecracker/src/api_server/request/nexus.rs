@@ -30,9 +30,7 @@ pub(crate) fn parse_patch_nexus(
 /// `PUT /nexus-relay`: creates the relay of this process.
 pub(crate) fn parse_put_nexus_relay(body: &Body) -> Result<ParsedRequest, RequestError> {
     let config = serde_json::from_slice::<NexusRelayConfig>(body.raw())?;
-    Ok(ParsedRequest::new_sync(VmmAction::CreateNexusRelay(
-        config,
-    )))
+    Ok(ParsedRequest::new_sync(VmmAction::CreateNexusRelay(config)))
 }
 
 /// Parses a body that names its endpoint, which must be the one in the path.

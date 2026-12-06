@@ -20,10 +20,10 @@ use std::io;
 use std::net::Ipv6Addr;
 use std::time::Instant;
 
-use slab::Slab;
 use nexus_channel::relay::Status;
 use nexus_channel::{Region, chunk_range};
 use nexus_rdma::Device;
+use slab::Slab;
 
 use super::ops::{consume, os_failure};
 use super::uring::Dir;

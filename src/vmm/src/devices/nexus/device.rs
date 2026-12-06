@@ -9,8 +9,9 @@ use vmm_sys_util::eventfd::EventFd;
 
 use super::objects::{Mapping, Objects};
 use super::{
-    CTRL_BAR, DEVICE_ID, MSIX_PBA_OFFSET, MSIX_TABLE_OFFSET, REG_CTRL_SIZE, REG_DOORBELL, REG_ID,
-    REG_SHARED_SIZE, REGS_BAR, REGS_BAR_SIZE, REGS_LEN, SHARED_BAR, VENDOR_ID, NexusError,
+    CTRL_BAR, DEVICE_ID, MSIX_PBA_OFFSET, MSIX_TABLE_OFFSET, NexusError, REG_CTRL_SIZE,
+    REG_DOORBELL, REG_ID, REG_SHARED_SIZE, REGS_BAR, REGS_BAR_SIZE, REGS_LEN, SHARED_BAR,
+    VENDOR_ID,
 };
 use crate::logger::{error, info};
 use crate::pci::configuration::{

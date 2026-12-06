@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::RateLimiterConfig;
 use crate::arch::host_page_size;
-use crate::devices::nexus::{ID_LEN, Objects, NexusError};
+use crate::devices::nexus::{ID_LEN, NexusError, Objects};
 
 /// The largest region. It keeps the BAR sizes, which are rounded up to a
 /// power of two, far from overflowing.
