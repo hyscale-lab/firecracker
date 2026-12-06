@@ -148,11 +148,12 @@ int vortex_rdma_connect(struct ibv_qp *qp, uint8_t port, uint8_t gid_index,
  * Posts a send (remote is NULL) or an RDMA write to the address *remote
  * under rkey, of len bytes at addr, which the caller has checked to lie in
  * the region of mr. An empty range has no element: some providers read a
- * length of 0 as 2 GiB.
+ * length of 0 as 2 GiB. With imm, a write carries immediate data and uses
+ * up a receive of the peer: what vortex_rdma_poll refuses.
  */
 int vortex_rdma_post_send(struct ibv_qp *qp, uint64_t id,
 			  const struct ibv_mr *mr, void *addr, uint32_t len,
-			  const uint64_t *remote, uint32_t rkey)
+			  const uint64_t *remote, uint32_t rkey, int imm)
 {
 	struct ibv_sge sge = {
 		.addr = (uintptr_t)addr,
@@ -170,6 +171,8 @@ int vortex_rdma_post_send(struct ibv_qp *qp, uint64_t id,
 	if (remote) {
 		wr.wr.rdma.remote_addr = *remote;
 		wr.wr.rdma.rkey = rkey;
+		if (imm)
+			wr.opcode = IBV_WR_RDMA_WRITE_WITH_IMM;
 	}
 	return ibv_post_send(qp, &wr, &bad);
 }

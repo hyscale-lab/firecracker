@@ -73,6 +73,7 @@ unsafe extern "C" {
         len: u32,
         remote: *const u64,
         rkey: u32,
+        imm: c_int,
     ) -> c_int;
     pub(crate) fn vortex_rdma_post_recv(
         qp: *mut Qp,

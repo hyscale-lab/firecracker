@@ -309,7 +309,9 @@ impl Device {
         let (qp, addr) = (self.qp()?, self.at(offset, len)?);
         // SAFETY: `qp` and `mr` are live, and `at` checked the range. No
         // remote address makes it a send.
-        code(unsafe { ffi::vortex_rdma_post_send(qp, id, self.mr, addr, len, std::ptr::null(), 0) })
+        code(unsafe {
+            ffi::vortex_rdma_post_send(qp, id, self.mr, addr, len, std::ptr::null(), 0, 0)
+        })
     }
 
     /// Posts a receive of one message into the `len` bytes of the window at
@@ -323,6 +325,17 @@ impl Device {
     /// Posts an RDMA write of the `len` bytes of the window at `offset` into
     /// the peer's window at `remote`.
     pub fn write(&self, id: u64, offset: u64, len: u32, remote: u64) -> io::Result<()> {
+        self.post_write(id, offset, len, remote, false)
+    }
+
+    /// A write with immediate data, which uses up a receive of the peer
+    /// without a message. A peer must refuse it, as [`Self::poll`] does: it
+    /// is here for the test peer that plays a hostile one.
+    pub fn write_imm(&self, id: u64, offset: u64, len: u32, remote: u64) -> io::Result<()> {
+        self.post_write(id, offset, len, remote, true)
+    }
+
+    fn post_write(&self, id: u64, offset: u64, len: u32, remote: u64, imm: bool) -> io::Result<()> {
         let (qp, addr) = (self.qp()?, self.at(offset, len)?);
         let peer = self.peer.ok_or_else(not_connected)?;
         // Check on the caller's data against the peer's: the range must lie
@@ -337,7 +350,10 @@ impl Device {
         let remote = peer.addr + remote;
         // SAFETY: `qp` and `mr` are live, `at` checked the range, and
         // `remote` is one readable u64 for the call.
-        code(unsafe { ffi::vortex_rdma_post_send(qp, id, self.mr, addr, len, &remote, peer.rkey) })
+        code(unsafe {
+            let imm = imm.into();
+            ffi::vortex_rdma_post_send(qp, id, self.mr, addr, len, &remote, peer.rkey, imm)
+        })
     }
 
     /// Takes the events off [`Self::fd`] and asks for the next one. Call it
