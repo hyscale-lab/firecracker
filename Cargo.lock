@@ -999,6 +999,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
 
 [[package]]
+name = "nexus-channel"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "nexus-rdma"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "nix"
 version = "0.27.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1681,6 +1695,8 @@ dependencies = [
  "log-instrument",
  "memfd",
  "micro_http",
+ "nexus-channel",
+ "nexus-rdma",
  "proptest",
  "semver",
  "serde",
@@ -1696,8 +1712,6 @@ dependencies = [
  "vm-memory",
  "vm-superio",
  "vmm-sys-util",
- "nexus-channel",
- "nexus-rdma",
  "zerocopy",
 ]
 
@@ -1711,20 +1725,6 @@ dependencies = [
  "libc",
  "serde",
  "serde_derive",
-]
-
-[[package]]
-name = "nexus-channel"
-version = "0.1.0"
-dependencies = [
- "libc",
-]
-
-[[package]]
-name = "nexus-rdma"
-version = "0.1.0"
-dependencies = [
- "libc",
 ]
 
 [[package]]
