@@ -36,6 +36,7 @@ use crate::devices::legacy::SerialDevice;
 use crate::devices::legacy::serial::{SerialOut, SerialOutInner};
 #[cfg(target_arch = "aarch64")]
 use crate::devices::legacy::{PL061Device, PL061Error, RTCDevice};
+use crate::devices::nexus::{NexusError, Objects};
 use crate::devices::pseudo::BootTimer;
 use crate::devices::virtio::ActivateError;
 use crate::devices::virtio::balloon::BalloonError;
@@ -63,6 +64,7 @@ use crate::vmm_config::device_passthrough::DevicePassthroughConfig;
 use crate::vmm_config::drive::{BlockDeviceConfig, DriveError};
 use crate::vmm_config::mmds::MmdsConfigError;
 use crate::vmm_config::net::{NetBuilder, NetworkInterfaceConfig, NetworkInterfaceError};
+use crate::vmm_config::nexus::{NexusBindConfig, NexusConfig, NexusConfigError};
 use crate::vmm_config::pmem::{PmemConfig, PmemConfigError};
 use crate::vstate::bus::BusError;
 use crate::vstate::memory::GuestMemoryMmap;
@@ -317,6 +319,37 @@ impl DeviceManager {
             // Unreachable in practice: enclave VMs fail the as_kvm() check above.
             VirtioDevices::Enclave(_) => Err(AttachDeviceError::NotSupported),
         }
+    }
+
+    /// Attaches a Nexus channel endpoint and binds it to `objects`, if it has any yet.
+    pub(crate) fn attach_nexus_device(
+        &mut self,
+        vm: &Vm,
+        config: NexusConfig,
+        objects: Option<Objects>,
+    ) -> Result<(), AttachDeviceError> {
+        let vm = vm.as_kvm().ok_or(AttachDeviceError::NotSupported)?;
+        let VirtioDevices::Pci(pci_devices) = &mut self.virtio_devices else {
+            return Err(PciManagerError::Nexus(NexusError::PciDisabled).into());
+        };
+        let device = pci_devices.attach_nexus_device(vm, config)?;
+        if let Some(objects) = objects {
+            let mut device = device.lock().expect("Poisoned lock");
+            device.bind(objects).map_err(PciManagerError::Nexus)?;
+        }
+        Ok(())
+    }
+
+    /// Binds a Nexus channel endpoint of the running VM to the objects that `bind` names.
+    pub fn bind_nexus_device(&self, bind: &NexusBindConfig) -> Result<(), NexusConfigError> {
+        let device = match &self.virtio_devices {
+            VirtioDevices::Pci(pci_devices) => pci_devices.nexus_devices.get(&bind.id),
+            _ => None,
+        }
+        .ok_or_else(|| NexusConfigError::NoSuchEndpoint(bind.id.clone()))?;
+        let mut device = device.lock().expect("Poisoned lock");
+        let objects = Objects::receive(&bind.socket_path, device.config())?;
+        Ok(device.bind(objects)?)
     }
 
     /// Attaches a [`BootTimer`] to the VM
@@ -930,6 +963,8 @@ pub enum DevicePersistError {
     Entropy(#[from] EntropyPersistError),
     /// virtio-mem: {0}
     VirtioMem(#[from] VirtioMemPersistError),
+    /// Nexus endpoint: {0}
+    Nexus(#[from] NexusConfigError),
     /// Could not activate device: {0}
     DeviceActivation(#[from] ActivateError),
     /// Resource allocator error: {0}

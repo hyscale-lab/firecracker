@@ -29,6 +29,7 @@ use crate::device_manager::{
     AttachDeviceError, DeviceManager, DeviceManagerCreateError, DeviceManagerPersistError,
     DeviceRestoreArgs,
 };
+use crate::devices::nexus::Objects;
 use crate::devices::virtio::balloon::Balloon;
 use crate::devices::virtio::block::BlockError;
 use crate::devices::virtio::block::device::Block;
@@ -90,6 +91,8 @@ pub enum StartMicrovmError {
     CreateGuestConfig(#[from] GuestConfigError),
     /// Cannot create network device: {0}
     CreateNetDevice(crate::devices::virtio::net::NetError),
+    /// Cannot duplicate the descriptors of a Nexus endpoint: {0}
+    CloneNexusObjects(io::Error),
     /// Cannot create pmem device: {0}
     CreatePmemDevice(#[from] crate::devices::virtio::pmem::device::PmemError),
     /// Error creating legacy device: {0}
@@ -306,6 +309,12 @@ pub fn build_microvm_for_boot(
         pmem_devices,
         event_manager,
     )?;
+    for (config, objects) in &vm_resources.nexus.endpoints {
+        // A copy of the descriptors, so that a boot that fails can be tried again.
+        let objects = objects.as_ref().map(Objects::try_clone).transpose();
+        let objects = objects.map_err(StartMicrovmError::CloneNexusObjects)?;
+        device_manager.attach_nexus_device(&vm, config.clone(), objects)?;
+    }
 
     if let Some(unix_vsock) = vm_resources.vsock.get() {
         attach_unixsock_vsock_device(

@@ -247,6 +247,20 @@ mod tests {
     }
 
     #[test]
+    fn test_reject_stock_119_and_nexus_118_header() {
+        // Both predecessors used the same header for different PCI state layouts.
+        let old = Version::new(13, 0, 0);
+        let mut snapshot = Snapshot::new(MicrovmState::default());
+        snapshot.header.version = old;
+        let mut buf = Vec::new();
+        snapshot.save(&mut buf).unwrap();
+        assert!(matches!(
+            Snapshot::<MicrovmState>::load(&mut buf.as_slice()),
+            Err(SnapshotError::InvalidFormatVersion(v)) if v == old
+        ));
+    }
+
+    #[test]
     fn test_parse_version_from_file() {
         use crate::persist::MicrovmState;
         let snapshot = Snapshot::new(MicrovmState::default());

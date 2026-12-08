@@ -1020,6 +1020,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "nexus-channel"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "nexus-rdma"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "nix"
 version = "0.27.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1770,6 +1784,8 @@ dependencies = [
  "log-instrument",
  "memfd",
  "micro_http",
+ "nexus-channel",
+ "nexus-rdma",
  "proptest",
  "serde",
  "serde_json",

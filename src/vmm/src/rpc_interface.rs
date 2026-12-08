@@ -5,6 +5,7 @@ use std::fmt::{self, Debug};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
+use event_manager::SubscriberOps;
 use serde_json::Value;
 
 use super::builder::{StartMicrovmError, build_and_boot_microvm};
@@ -14,6 +15,7 @@ use super::{Vmm, VmmError};
 use crate::EventManager;
 use crate::cpu_config::templates::{CustomCpuTemplate, GuestConfigError};
 use crate::device_manager::pci_mngr::PciManagerError;
+use crate::devices::nexus::relay::{Relay, RelayError};
 use crate::devices::virtio::balloon::device::{HintingStatus, StartHintingCmd};
 use crate::devices::virtio::device::VirtioDeviceId;
 use crate::devices::virtio::mem::VirtioMemStatus;
@@ -43,6 +45,7 @@ use crate::vmm_config::mmds::{MmdsConfig, MmdsConfigError};
 use crate::vmm_config::net::{
     NetworkInterfaceConfig, NetworkInterfaceError, NetworkInterfaceUpdateConfig,
 };
+use crate::vmm_config::nexus::{NexusBindConfig, NexusConfig, NexusConfigError, NexusRelayConfig};
 use crate::vmm_config::pmem::{PmemConfig, PmemConfigError, PmemDeviceUpdateConfig};
 use crate::vmm_config::serial::SerialConfig;
 use crate::vmm_config::snapshot::{CreateSnapshotParams, LoadSnapshotParams, SnapshotType};
@@ -168,6 +171,15 @@ pub enum VmmAction {
     HotUnplugDevice(VirtioDeviceId, bool),
     /// Hot-unplug a passthrough device.
     HotUnplugPassthroughDevice(String, bool),
+    /// Declare a Nexus channel endpoint. This action can only be called before the microVM has
+    /// booted.
+    InsertNexusDevice(NexusConfig),
+    /// Bind a Nexus channel endpoint to memory objects and events, in place of the ones it was
+    /// bound to. Before boot the binding takes effect when the microVM starts.
+    BindNexusDevice(NexusBindConfig),
+    /// Create the Nexus relay of this process. This action can only be called after the
+    /// microVM has booted or was restored, and once.
+    CreateNexusRelay(NexusRelayConfig),
 }
 
 /// Wrapper for all errors associated with VMM actions.
@@ -221,6 +233,10 @@ pub enum VmmActionError {
     OperationNotSupportedPreBoot,
     /// Start microvm error: {0}
     StartMicrovm(#[from] StartMicrovmError),
+    /// Nexus endpoint error: {0}
+    NexusConfig(#[from] NexusConfigError),
+    /// Nexus relay error: {0}
+    NexusRelay(#[from] RelayError),
     /// Vsock config error: {0}
     VsockConfig(#[from] VsockConfigError),
     /// Enclave config error: {0}
@@ -507,6 +523,15 @@ impl<'a> PrebootApiController<'a> {
             InsertBlockDevice(config) => self.insert_block_device(config),
             InsertPmemDevice(config) => self.insert_pmem_device(config),
             InsertNetworkDevice(config) => self.insert_net_device(config),
+            InsertNexusDevice(config) => {
+                self.boot_path = true;
+                self.vm_resources.nexus.insert(config)?;
+                Ok(VmmData::Empty)
+            }
+            BindNexusDevice(bind) => {
+                self.vm_resources.nexus.bind(&bind)?;
+                Ok(VmmData::Empty)
+            }
             LoadSnapshot(config) => self
                 .load_snapshot(&config)
                 .map_err(VmmActionError::LoadSnapshot),
@@ -558,6 +583,7 @@ impl<'a> PrebootApiController<'a> {
             | StartFreePageHinting(_)
             | GetFreePageHintingStatus
             | StopFreePageHinting
+            | CreateNexusRelay(_)
             | HotUnplugDevice(..)
             | HotUnplugPassthroughDevice(..)
             | SendCtrlAltDel => Err(VmmActionError::OperationNotSupportedPreBoot),
@@ -788,6 +814,8 @@ impl<'a> PrebootApiController<'a> {
 #[derive(Debug)]
 pub struct RuntimeApiController {
     vmm: Arc<Mutex<Vmm>>,
+    /// A process has at most one Nexus relay, which lives as long as the process.
+    has_nexus_relay: bool,
 }
 
 impl RuntimeApiController {
@@ -962,11 +990,28 @@ impl RuntimeApiController {
                 .update_memory_hotplug_size(cfg.requested_size_mib)
                 .map(|_| VmmData::Empty)
                 .map_err(VmmActionError::MemoryHotplugUpdate),
+            // This thread, the VMM thread, may change memory slots.
+            BindNexusDevice(bind) => {
+                let vmm = self.vmm.lock().expect("Poisoned lock");
+                vmm.device_manager.bind_nexus_device(&bind)?;
+                Ok(VmmData::Empty)
+            }
+            // On this thread, the VMM thread, which also runs the relay.
+            CreateNexusRelay(config) => {
+                if self.has_nexus_relay {
+                    return Err(RelayError::Exists.into());
+                }
+                let relay = Relay::new(&config)?;
+                event_manager.add_subscriber(Arc::new(Mutex::new(relay)));
+                self.has_nexus_relay = true;
+                Ok(VmmData::Empty)
+            }
             // Operations not allowed post-boot.
             ConfigureBootSource(_)
             | ConfigureLogger(_)
             | ConfigureMetrics(_)
             | ConfigureSerial(_)
+            | InsertNexusDevice(_)
             | LoadSnapshot(_)
             | PutCpuConfiguration(_)
             | SetBalloonDevice(_)
@@ -982,7 +1027,10 @@ impl RuntimeApiController {
 
     /// Creates a new `RuntimeApiController`.
     pub fn new(vmm: Arc<Mutex<Vmm>>) -> Self {
-        Self { vmm }
+        Self {
+            vmm,
+            has_nexus_relay: false,
+        }
     }
 
     /// Tears down the devices whose removal the guest has acknowledged.

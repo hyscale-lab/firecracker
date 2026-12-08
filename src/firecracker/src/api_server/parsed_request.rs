@@ -28,6 +28,7 @@ use super::request::machine_configuration::{
 use super::request::metrics::parse_put_metrics;
 use super::request::mmds::{parse_get_mmds, parse_patch_mmds, parse_put_mmds};
 use super::request::net::{parse_patch_net, parse_put_net};
+use super::request::nexus::{parse_patch_nexus, parse_put_nexus, parse_put_nexus_relay};
 use super::request::pmem::{parse_patch_pmem, parse_put_pmem};
 use super::request::snapshot::{parse_patch_vm_state, parse_put_snapshot};
 use super::request::version::parse_get_version;
@@ -116,6 +117,8 @@ impl TryFrom<&Request> for ParsedRequest {
                 parse_put_net(body, path_tokens.next())
             }
             (Method::Put, "snapshot", Some(body)) => parse_put_snapshot(body, path_tokens.next()),
+            (Method::Put, "nexus", Some(body)) => parse_put_nexus(body, path_tokens.next()),
+            (Method::Put, "nexus-relay", Some(body)) => parse_put_nexus_relay(body),
             (Method::Put, "vsock", Some(body)) => parse_put_vsock(body),
             (Method::Put, "device-passthrough", Some(body)) => {
                 parse_put_device_passthrough(body, path_tokens.next())
@@ -134,6 +137,7 @@ impl TryFrom<&Request> for ParsedRequest {
             }
             (Method::Patch, "pmem", Some(body)) => parse_patch_pmem(body, path_tokens.next()),
             (Method::Patch, "vm", Some(body)) => parse_patch_vm_state(body),
+            (Method::Patch, "nexus", Some(body)) => parse_patch_nexus(body, path_tokens.next()),
             (Method::Patch, "hotplug", Some(body)) if path_tokens.next() == Some("memory") => {
                 parse_patch_memory_hotplug(body)
             }

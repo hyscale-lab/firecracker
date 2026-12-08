@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use super::persist::{DeviceStates, MmdsState, VirtioDeviceState};
 use crate::EventManager;
 use crate::device_manager::DevicePersistError;
+use crate::devices::nexus::persist::NexusState;
+use crate::devices::nexus::{NexusDevice, NexusError, REGS_BAR_SIZE};
 use crate::devices::pci::PciSegment;
 use crate::devices::pci::root_port::{PciRootPortRestoreError, PciRootPortState};
 use crate::devices::virtio::balloon::Balloon;
@@ -45,6 +47,7 @@ use crate::vfio::{
 use crate::vmm_config::device_passthrough::DevicePassthroughConfig;
 use crate::vmm_config::machine_config::MAX_PCIE_HOTPLUG_PORTS;
 use crate::vmm_config::memory_hotplug::MemoryHotplugConfig;
+use crate::vmm_config::nexus::NexusConfig;
 use crate::vstate::bus::BusError;
 use crate::vstate::interrupts::InterruptError;
 use crate::vstate::memory::GuestMemoryMmap;
@@ -64,6 +67,8 @@ pub struct PciDevices {
     pub pci_segment: PciSegment,
     /// All VirtIO PCI devices of the system
     pub virtio_devices: HashMap<VirtioDeviceId, Arc<Mutex<VirtioPciDevice>>>,
+    /// The Nexus channel endpoints, by id. They are not virtio devices.
+    pub nexus_devices: HashMap<String, Arc<Mutex<NexusDevice>>>,
 
     // All VFIO PCI devices
     pub vfio_devices: Vec<Arc<Mutex<VfioDevice>>>,
@@ -122,6 +127,8 @@ pub enum PciManagerError {
     DeviceNotFound(String),
     /// Device '{0}' is not removable because it's not plugged to a PCIe root port
     DeviceNotRemovable(String),
+    /// Nexus endpoint error: {0}
+    Nexus(#[from] NexusError),
 }
 
 impl PciDevices {
@@ -135,7 +142,47 @@ impl PciDevices {
             virtio_devices: HashMap::new(),
             vfio_devices: Vec::new(),
             vfio_container: None,
+            nexus_devices: HashMap::new(),
         })
+    }
+
+    /// Attaches an unbound Nexus channel endpoint: on the PCI bus for its configuration space
+    /// and on the MMIO bus for its register BAR. Its other BARs are memory slots, which
+    /// [`NexusDevice::bind`] installs.
+    pub(crate) fn attach_nexus_device(
+        &mut self,
+        vm: &Arc<KvmVm>,
+        config: NexusConfig,
+    ) -> Result<Arc<Mutex<NexusDevice>>, PciManagerError> {
+        let sbdf = self.pci_segment.next_device_sbdf()?;
+        let device = NexusDevice::new(vm, config, sbdf)?;
+        self.add_nexus_device(vm, device)
+    }
+
+    /// Puts a new or restored endpoint on the two buses.
+    fn add_nexus_device(
+        &mut self,
+        vm: &KvmVm,
+        device: NexusDevice,
+    ) -> Result<Arc<Mutex<NexusDevice>>, PciManagerError> {
+        let (id, sbdf, regs_addr) = (
+            device.config().id.clone(),
+            device.sbdf(),
+            device.regs_addr(),
+        );
+        let device = Arc::new(Mutex::new(device));
+        self.pci_segment
+            .pci_buses
+            .get(sbdf.bus())
+            .ok_or_else(|| PciBusError::InvalidBusNumber(sbdf.bus()))?
+            .lock()
+            .expect("Poisoned lock")
+            .add_device(sbdf.device(), device.clone())?;
+        vm.common
+            .mmio_bus
+            .insert(device.clone(), regs_addr, REGS_BAR_SIZE)?;
+        self.nexus_devices.insert(id, device.clone());
+        Ok(device)
     }
 
     fn attach_common(
@@ -598,6 +645,8 @@ pub struct PciDevicesState {
     /// PCIe root port states.
     #[serde(default)]
     pub root_ports: Vec<PciRootPortState>,
+    /// Nexus channel endpoint states, without their bindings.
+    pub nexus_devices: Vec<NexusState>,
 }
 
 pub struct PciDevicesConstructorArgs<'a> {
@@ -757,6 +806,11 @@ impl<'a> Persist<'a> for PciDevices {
             }
         }
 
+        let nexus_devices = self
+            .nexus_devices
+            .values()
+            .map(|device| device.lock().expect("Poisoned lock").save())
+            .collect();
         let root_ports = self
             .pci_segment
             .root_ports
@@ -767,6 +821,7 @@ impl<'a> Persist<'a> for PciDevices {
         PciDevicesState {
             virtio_devices: state,
             root_ports,
+            nexus_devices,
         }
     }
 
@@ -974,11 +1029,21 @@ impl<'a> Persist<'a> for PciDevices {
             )?
         }
 
+        // The endpoints come back unbound: the manager binds each to new objects before it
+        // resumes the VM.
+        for nexus_state in &pci_state.nexus_devices {
+            let device = NexusDevice::restore(constructor_args.vm.clone(), nexus_state)?;
+            pci_devices.add_nexus_device(constructor_args.vm, device)?;
+        }
+
         // After PCI devices are restored, we must set up the GSI routes (one KVM_SET_GSI_ROUTING call for all vectors),
         // and enable all unmasked vectors (one kvm_irqfd call per vector).
         // Ordering: routing must be set before IRQFDs to avoid kernel panics on
         // older AMD/SVM hosts (see kernel commit a80ced6ea514).
-        if !pci_devices.virtio_devices.is_empty() || !pci_state.root_ports.is_empty() {
+        if !pci_devices.virtio_devices.is_empty()
+            || !pci_devices.nexus_devices.is_empty()
+            || !pci_state.root_ports.is_empty()
+        {
             constructor_args
                 .vm
                 .set_gsi_routes()
@@ -990,6 +1055,12 @@ impl<'a> Persist<'a> for PciDevices {
                     .map_err(PciManagerError::from)?;
             }
             pci_devices.pci_segment.enable_rp_unmasked_vectors()?;
+            for device in pci_devices.nexus_devices.values() {
+                let device = device.lock().expect("Poisoned lock");
+                device
+                    .enable_unmasked_vectors()
+                    .map_err(PciManagerError::from)?;
+            }
         }
 
         Ok(pci_devices)

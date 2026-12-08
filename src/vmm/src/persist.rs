@@ -141,8 +141,8 @@ pub enum CreateSnapshotError {
     SnapshotBackingFile(&'static str, io::Error),
 }
 
-/// Snapshot version
-pub const SNAPSHOT_VERSION: Version = Version::new(13, 0, 0);
+/// Nexus PCI state is incompatible with stock 1.19 and Nexus 1.18 (both 13.0.0).
+pub const SNAPSHOT_VERSION: Version = Version::new(128, 0, 0);
 
 /// Creates a Microvm snapshot.
 pub fn create_snapshot(
