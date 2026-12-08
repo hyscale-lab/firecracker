@@ -1,0 +1,22 @@
+Add the Nexus channel endpoint driver to drivers/misc. rebuild.sh copies
+nexus_channel.c and nexus_channel.h next to this patch into drivers/misc.
+
+--- a/drivers/misc/Kconfig
++++ b/drivers/misc/Kconfig
+@@ -661,2 +661,10 @@
+ 
++config NEXUS_CHANNEL
++	bool "Nexus channel endpoint"
++	depends on PCI_MSI && 64BIT
++	help
++	  A character device per Nexus channel device of Firecracker. It
++	  gives a program the regions of a shared-memory channel, wakeups
++	  from the peer and a doorbell.
++
+ source "drivers/misc/c2port/Kconfig"
+--- a/drivers/misc/Makefile
++++ b/drivers/misc/Makefile
+@@ -38,2 +38,3 @@
+ obj-$(CONFIG_C2PORT)		+= c2port/
++obj-$(CONFIG_NEXUS_CHANNEL)	+= nexus_channel.o
+ obj-$(CONFIG_HMC6352)		+= hmc6352.o
