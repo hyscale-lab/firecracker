@@ -15,6 +15,7 @@ pub mod machine_configuration;
 pub mod metrics;
 pub mod mmds;
 pub mod net;
+pub mod nexus;
 pub mod pmem;
 pub mod serial;
 pub mod snapshot;

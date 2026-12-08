@@ -11,6 +11,7 @@ use std::io;
 
 pub mod acpi;
 pub mod legacy;
+pub mod nexus;
 pub mod pci;
 pub mod pseudo;
 pub mod virtio;
