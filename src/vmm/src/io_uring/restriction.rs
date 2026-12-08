@@ -13,7 +13,8 @@
 use std::convert::From;
 
 use crate::io_uring::generated::{
-    io_uring_register_restriction_op, io_uring_restriction, io_uring_sqe_flags_bit,
+    io_uring_register_op, io_uring_register_restriction_op, io_uring_restriction,
+    io_uring_sqe_flags_bit,
 };
 use crate::io_uring::operation::OpCode;
 
@@ -24,6 +25,9 @@ pub enum Restriction {
     AllowOpCode(OpCode),
     /// Only allow operations on pre-registered fds.
     RequireFixedFds,
+    /// Allow [`IoUring::update_file`](super::IoUring::update_file). A restricted ring refuses
+    /// every registration that is not allowed by name.
+    AllowFilesUpdate,
 }
 
 impl From<&Restriction> for io_uring_restriction {
@@ -39,6 +43,13 @@ impl From<&Restriction> for io_uring_restriction {
                     u16::try_from(io_uring_register_restriction_op::IORING_RESTRICTION_SQE_OP)
                         .unwrap();
                 instance.__bindgen_anon_1.sqe_op = *opcode as u8;
+            }
+            AllowFilesUpdate => {
+                instance.opcode =
+                    u16::try_from(io_uring_register_restriction_op::IORING_RESTRICTION_REGISTER_OP)
+                        .unwrap();
+                instance.__bindgen_anon_1.register_op =
+                    u8::try_from(io_uring_register_op::IORING_REGISTER_FILES_UPDATE).unwrap();
             }
             RequireFixedFds => {
                 instance.opcode = u16::try_from(

@@ -109,6 +109,18 @@ impl<T: Debug> IoUring<T> {
         restrictions: Vec<Restriction>,
         eventfd: Option<RawFd>,
     ) -> Result<Self, IoUringError> {
+        let fds = files.iter().map(|f| f.as_raw_fd()).collect();
+        Self::with_fixed_fds(num_entries, fds, restrictions, eventfd)
+    }
+
+    /// Like [`Self::new`], with the files to register given as descriptors. A descriptor of -1
+    /// leaves its slot of the fixed file table empty, for [`Self::update_file`] to fill.
+    pub fn with_fixed_fds(
+        num_entries: u32,
+        fds: Vec<RawFd>,
+        restrictions: Vec<Restriction>,
+        eventfd: Option<RawFd>,
+    ) -> Result<Self, IoUringError> {
         let mut params = io_uring_params {
             // Create the ring as disabled, so that we may register restrictions.
             flags: generated::IORING_SETUP_R_DISABLED,
@@ -156,7 +168,7 @@ impl<T: Debug> IoUring<T> {
 
         instance.register_restrictions(restrictions)?;
 
-        instance.register_files(files)?;
+        instance.register_files(fds)?;
 
         instance.enable()?;
 
@@ -258,7 +270,7 @@ impl<T: Debug> IoUring<T> {
         .map_err(IoUringError::Enable)
     }
 
-    fn register_files(&mut self, files: Vec<&File>) -> Result<(), IoUringError> {
+    fn register_files(&mut self, mut files: Vec<RawFd>) -> Result<(), IoUringError> {
         if files.is_empty() {
             // No-op.
             return Ok(());
@@ -275,12 +287,7 @@ impl<T: Debug> IoUring<T> {
                 libc::SYS_io_uring_register,
                 self.fd.as_raw_fd(),
                 io_uring_register_op::IORING_REGISTER_FILES,
-                files
-                    .iter()
-                    .map(|f| f.as_raw_fd())
-                    .collect::<Vec<_>>()
-                    .as_mut_slice()
-                    .as_mut_ptr() as *const _,
+                files.as_mut_ptr(),
                 files.len(),
             )
         })
@@ -290,6 +297,33 @@ impl<T: Debug> IoUring<T> {
         // Safe to truncate since files.len() < IORING_MAX_FIXED_FILES
         self.registered_fds_count += u32::try_from(files.len()).unwrap();
         Ok(())
+    }
+
+    /// Puts `fd` in slot `slot` of the fixed file table, in place of what the slot held. An
+    /// `fd` of -1 empties the slot. The table holds the file itself, so `fd` may be closed
+    /// afterwards. A restricted ring needs [`Restriction::AllowFilesUpdate`].
+    pub fn update_file(&self, slot: FixedFd, fd: RawFd) -> Result<(), IoUringError> {
+        if slot >= self.registered_fds_count {
+            return Err(IoUringError::InvalidFixedFd(slot));
+        }
+        let update = generated::io_uring_files_update {
+            offset: slot,
+            resv: 0,
+            fds: (&raw const fd) as u64,
+        };
+        // SAFETY: `update` names an array of one descriptor, `fd`, and both outlive the call.
+        // We check the return value.
+        SyscallReturnCode(unsafe {
+            libc::syscall(
+                libc::SYS_io_uring_register,
+                self.fd.as_raw_fd(),
+                io_uring_register_op::IORING_REGISTER_FILES_UPDATE,
+                &raw const update,
+                1,
+            )
+        })
+        .into_empty_result()
+        .map_err(IoUringError::RegisterFile)
     }
 
     fn register_eventfd(&self, fd: RawFd) -> Result<(), IoUringError> {

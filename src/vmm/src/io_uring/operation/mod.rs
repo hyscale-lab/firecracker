@@ -29,6 +29,14 @@ pub enum OpCode {
     Write = io_uring_op::IORING_OP_WRITE as u8,
     /// Fsync operation.
     Fsync = io_uring_op::IORING_OP_FSYNC as u8,
+    /// Connect operation, on a socket.
+    Connect = io_uring_op::IORING_OP_CONNECT as u8,
+    /// Accept operation, on a listening socket.
+    Accept = io_uring_op::IORING_OP_ACCEPT as u8,
+    /// Send operation, on a socket.
+    Send = io_uring_op::IORING_OP_SEND as u8,
+    /// Receive operation, on a socket.
+    Recv = io_uring_op::IORING_OP_RECV as u8,
 }
 
 // Useful for outputting errors.
@@ -38,6 +46,10 @@ impl From<OpCode> for &'static str {
             OpCode::Read => "read",
             OpCode::Write => "write",
             OpCode::Fsync => "fsync",
+            OpCode::Connect => "connect",
+            OpCode::Accept => "accept",
+            OpCode::Send => "send",
+            OpCode::Recv => "recv",
         }
     }
 }
@@ -50,6 +62,9 @@ pub struct Operation<T> {
     pub(crate) addr: Option<usize>,
     pub(crate) len: Option<u32>,
     flags: u8,
+    /// The flags of the operation itself: `msg_flags` of a send or a receive, `accept_flags` of
+    /// an accept.
+    op_flags: u32,
     pub(crate) offset: Option<u64>,
     pub(crate) user_data: T,
 }
@@ -82,6 +97,7 @@ impl<T: Debug> Operation<T> {
             addr: Some(addr),
             len: Some(len),
             flags: 0,
+            op_flags: 0,
             offset: Some(offset),
             user_data,
         }
@@ -95,6 +111,7 @@ impl<T: Debug> Operation<T> {
             addr: Some(addr),
             len: Some(len),
             flags: 0,
+            op_flags: 0,
             offset: Some(offset),
             user_data,
         }
@@ -108,6 +125,69 @@ impl<T: Debug> Operation<T> {
             addr: None,
             len: None,
             flags: 0,
+            op_flags: 0,
+            offset: None,
+            user_data,
+        }
+    }
+
+    /// Construct a connect operation. `addr` points to a socket address of `addr_len` bytes,
+    /// which must stay valid until the operation is submitted.
+    pub fn connect(fd: FixedFd, addr: usize, addr_len: u32, user_data: T) -> Self {
+        Self {
+            fd,
+            opcode: OpCode::Connect,
+            addr: Some(addr),
+            len: None,
+            flags: 0,
+            op_flags: 0,
+            // A connect takes the length of the address in the offset field.
+            offset: Some(addr_len.into()),
+            user_data,
+        }
+    }
+
+    /// Construct an accept operation. Its result is the new socket, as a regular close-on-exec
+    /// descriptor. The address of the peer is not asked for.
+    pub fn accept(fd: FixedFd, user_data: T) -> Self {
+        Self {
+            fd,
+            opcode: OpCode::Accept,
+            addr: None,
+            len: None,
+            flags: 0,
+            op_flags: libc::SOCK_CLOEXEC as u32,
+            offset: None,
+            user_data,
+        }
+    }
+
+    /// Construct a send operation. It completes when all `len` bytes are sent, or with what was
+    /// sent before an error.
+    pub fn send(fd: FixedFd, addr: usize, len: u32, user_data: T) -> Self {
+        Self {
+            fd,
+            opcode: OpCode::Send,
+            addr: Some(addr),
+            len: Some(len),
+            flags: 0,
+            // Without it a send completes with a part of the bytes when the socket buffer fills.
+            op_flags: libc::MSG_WAITALL as u32,
+            offset: None,
+            user_data,
+        }
+    }
+
+    /// Construct a receive operation. It completes with the bytes that have arrived, at most
+    /// `len`, and waits only while there are none.
+    pub fn recv(fd: FixedFd, addr: usize, len: u32, user_data: T) -> Self {
+        Self {
+            fd,
+            opcode: OpCode::Recv,
+            addr: Some(addr),
+            len: Some(len),
+            flags: 0,
+            op_flags: 0,
             offset: None,
             user_data,
         }
@@ -146,6 +226,8 @@ impl<T: Debug> Operation<T> {
         if let Some(offset) = self.offset {
             inner.__bindgen_anon_1.off = offset;
         }
+        // One field under a name per opcode: `msg_flags`, `accept_flags`, `rw_flags`.
+        inner.__bindgen_anon_3.msg_flags = self.op_flags;
         inner.user_data = slab.insert(self.user_data) as u64;
 
         Sqe::new(inner)
