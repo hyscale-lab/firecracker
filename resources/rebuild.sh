@@ -53,6 +53,10 @@ function build_ci_rootfs {
     local IMAGE_NAME=$1
     local SETUP_SCRIPT=$2
     prepare_docker
+    # The nested daemon cannot see the host daemon's cached images.
+    if [ -f "$GIT_ROOT_DIR/build/rootfs-images.tar" ]; then
+        docker load -i "$GIT_ROOT_DIR/build/rootfs-images.tar"
+    fi
     build_rootfs "$IMAGE_NAME" "$OUTPUT_DIR" "$PWD/rootfs/overlay" "$SETUP_SCRIPT"
 }
 
@@ -147,6 +151,14 @@ function build_al_kernel {
         git apply ${patchset}/${KERNEL_VERSION}/*.patch
     done
 
+    # The Nexus channel driver, on 6.18 only: its source and the channel
+    # layout header go into drivers/misc, and the patch adds the Kconfig entry
+    # and the Makefile line. guest_configs/nexus.config turns it on.
+    if [ "$KERNEL_VERSION" = "6.18" ]; then
+        cp ../patch/nexus/nexus_channel.[ch] drivers/misc/
+        git apply ../patch/nexus/nexus_channel.patch
+    fi
+
     arch=$(uname -m)
     if [ "$arch" = "x86_64" ]; then
         format="elf"
@@ -221,7 +233,7 @@ function vmlinux_split_debuginfo {
     objcopy --only-keep-debug $VMLINUX_ORIG $DEBUGINFO
     objcopy --preserve-dates --strip-debug --add-gnu-debuglink=$DEBUGINFO $VMLINUX
     # gdb does not support compressed files, but compress them because they are huge
-    gzip -v $DEBUGINFO
+    gzip -fv $DEBUGINFO
 }
 
 function build_al_kernels {
@@ -241,6 +253,7 @@ function build_al_kernels {
     CI_CONFIG="$PWD/guest_configs/ci.config"
     NVME_CONFIG="$PWD/guest_configs/nvme.config"
     EFI_CONFIG="$PWD/guest_configs/efi.config"
+    NEXUS_CONFIG="$PWD/guest_configs/nexus.config"
 
     if [[ "$KERNEL_VERSION" == @(all|5.10) ]]; then
         build_al_kernel $PWD/guest_configs/microvm-kernel-ci-$ARCH-5.10.config "$CI_CONFIG" "$NVME_CONFIG" "$EFI_CONFIG"
@@ -252,7 +265,7 @@ function build_al_kernels {
         build_al_kernel $PWD/guest_configs/microvm-kernel-ci-$ARCH-6.1.config "$CI_CONFIG" "$NVME_CONFIG" "$EFI_CONFIG"
     fi
     if [[ "$KERNEL_VERSION" == @(all|6.18) ]]; then
-        build_al_kernel $PWD/guest_configs/microvm-kernel-ci-$ARCH-6.18.config "$CI_CONFIG" "$NVME_CONFIG" "$EFI_CONFIG"
+        build_al_kernel $PWD/guest_configs/microvm-kernel-ci-$ARCH-6.18.config "$CI_CONFIG" "$NVME_CONFIG" "$EFI_CONFIG" "$NEXUS_CONFIG"
     fi
 
     # Build debug kernels
@@ -269,7 +282,7 @@ function build_al_kernels {
         vmlinux_split_debuginfo $OUTPUT_DIR/vmlinux-6.1.*
     fi
     if [[ "$KERNEL_VERSION" == @(all|6.18) ]]; then
-        build_al_kernel "$PWD/guest_configs/microvm-kernel-ci-$ARCH-6.18.config" "$CI_CONFIG" "$NVME_CONFIG" "$EFI_CONFIG" "$FTRACE_CONFIG" "$DEBUG_CONFIG"
+        build_al_kernel "$PWD/guest_configs/microvm-kernel-ci-$ARCH-6.18.config" "$CI_CONFIG" "$NVME_CONFIG" "$EFI_CONFIG" "$NEXUS_CONFIG" "$FTRACE_CONFIG" "$DEBUG_CONFIG"
         vmlinux_split_debuginfo $OUTPUT_DIR/vmlinux-6.18.*
     fi
 }

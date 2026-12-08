@@ -60,6 +60,9 @@ rm -vf /etc/systemd/system/timers.target.wants/*
 
 systemctl enable var-lib-systemd.mount
 
+# Nexus test tools: mounts the tools drive and starts its agent, if present.
+systemctl enable nexus-tools.service
+
 # disable Predictable Network Interface Names to keep ethN names
 # even with PCI enabled
 ln -s /dev/null /etc/systemd/network/99-default.link
@@ -78,6 +81,9 @@ dpkg-query --show >/root/manifest
 
 # Make systemd mountpoint
 mkdir -pv $rootfs/var/lib/systemd
+
+# Mount points of /usr/sbin/overlay-init
+mkdir -pv $rootfs/overlay $rootfs/rom
 
 # So apt works
 mkdir -pv $rootfs/var/lib/dpkg

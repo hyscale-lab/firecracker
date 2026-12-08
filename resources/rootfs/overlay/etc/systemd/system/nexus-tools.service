@@ -1,0 +1,14 @@
+# The Nexus test programs are not part of this image. They arrive on a
+# second, read-only drive that the main repository builds. This unit mounts
+# that drive and starts the agent on it; without the drive it does nothing.
+[Unit]
+Description=Nexus test tools
+ConditionPathExists=/dev/vdb
+
+[Service]
+ExecStartPre=/usr/bin/mkdir -p /run/nexus
+ExecStartPre=/usr/bin/mount -o ro /dev/vdb /run/nexus
+ExecStart=/run/nexus/guest-agent
+
+[Install]
+WantedBy=multi-user.target

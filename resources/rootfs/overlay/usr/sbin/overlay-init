@@ -1,0 +1,15 @@
+#!/bin/sh
+# Init of a Nexus backend VM, named on the kernel command line as
+# init=/usr/sbin/overlay-init. The root drive is read-only and every clone of
+# the backend VM template shares it. This puts a RAM overlay over it and
+# starts the real init there, so a write to / stays in the VM's own memory
+# and never reaches the drive.
+set -e
+
+# setup-ubuntu-ci.sh makes the two mount points, /overlay and /rom.
+mount -t tmpfs -o mode=0755 tmpfs /overlay
+mkdir /overlay/upper /overlay/work /overlay/root
+mount -t overlay -o lowerdir=/,upperdir=/overlay/upper,workdir=/overlay/work overlay /overlay/root
+# The root drive stays visible, read-only, at /rom.
+pivot_root /overlay/root /overlay/root/rom
+exec /sbin/init "$@"
