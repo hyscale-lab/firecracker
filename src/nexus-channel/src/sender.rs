@@ -15,6 +15,7 @@ pub struct Sender<'a> {
     buffered: usize,
     credited: usize,
     deadline: Instant,
+    complete_empty_request: bool,
 }
 
 impl<'a> Sender<'a> {
@@ -32,7 +33,13 @@ impl<'a> Sender<'a> {
             buffered: 0,
             credited: 0,
             deadline,
+            complete_empty_request: false,
         }
+    }
+
+    pub(super) fn replying_to_empty_request(mut self) -> Self {
+        self.complete_empty_request = true;
+        self
     }
 
     /// Copies a private piece into the data area, publishing filled chunks.
@@ -86,13 +93,18 @@ impl<'a> Sender<'a> {
             }
             self.sent += chunk;
             self.buffered = 0;
-            self.endpoint.rings.submit(Desc {
+            let desc = Desc {
                 offset: offset as u64,
                 len: u32::try_from(chunk).expect("chunk length is bounded by a u32"),
                 flags: if self.sent < self.total { DESC_MORE } else { 0 },
                 payload: self.payload,
                 ..Desc::ZERO
-            })?;
+            };
+            if std::mem::take(&mut self.complete_empty_request) {
+                self.endpoint.rings.submit_after_empty_completion(desc)?;
+            } else {
+                self.endpoint.rings.submit(desc)?;
+            }
         }
         Ok(())
     }

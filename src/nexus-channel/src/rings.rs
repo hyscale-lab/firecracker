@@ -117,13 +117,27 @@ impl Rings {
     /// Publishes a submission. Fails while `pending()` is `ring_len`: take a
     /// completion first.
     pub fn submit(&mut self, desc: Desc) -> io::Result<()> {
+        self.check_submit_room()?;
+        self.push(Ring::Sub, desc)
+    }
+
+    fn check_submit_room(&self) -> io::Result<()> {
         if self.pending() >= self.ring_len() {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "every submission of the ring waits for its completion",
             ));
         }
-        self.push(Ring::Sub, desc)
+        Ok(())
+    }
+
+    /// Acknowledge the consumed empty request and publish its first reply
+    /// chunk before notifying the peer. A peer that sees the reply can
+    /// already consume the request completion, even if it never sleeps.
+    pub(crate) fn submit_after_empty_completion(&mut self, reply: Desc) -> io::Result<()> {
+        self.check_submit_room()?;
+        self.publish(Ring::Comp, Desc::ZERO);
+        self.push(Ring::Sub, reply)
     }
 
     /// Publishes the completion of a submission that was taken. The ring has
@@ -183,16 +197,7 @@ impl Rings {
     /// Publishes `desc` on our `ring`, then rings the peer's doorbell if the
     /// peer sleeps.
     fn push(&mut self, ring: Ring, desc: Desc) -> io::Result<()> {
-        let tail = &mut self.tail[ring as usize];
-        self.own.write(ring, *tail, desc);
-        *tail = tail.wrapping_add(1);
-        // Sleeping-flag protocol, producer side: publish, then read the
-        // peer's flag. The waiter sets its flag, then reads our tail. Both
-        // are a store followed by a load of the other side's word, so both
-        // need a full barrier (SeqCst) between them: then at least one side
-        // sees the other's store, and a waiter that misses our tail is seen
-        // sleeping here.
-        self.own.header().tail(ring).store(*tail, SeqCst);
+        self.publish(ring, desc);
         let seq = self.peer.header().sleeping.load(SeqCst);
         // One doorbell per sleep of the peer: its flag changes value on
         // every sleep, and a doorbell already rung for this value is still
@@ -203,6 +208,16 @@ impl Rings {
             (self.wake.ring)(self.wake.doorbell_fd)?;
         }
         Ok(())
+    }
+
+    fn publish(&mut self, ring: Ring, desc: Desc) {
+        let tail = &mut self.tail[ring as usize];
+        self.own.write(ring, *tail, desc);
+        *tail = tail.wrapping_add(1);
+        // The producer publishes before reading the peer's sleeping flag.
+        // The waiter sets its flag before reading the tail. SeqCst ensures
+        // at least one side sees the other's store, avoiding a lost wake.
+        self.own.header().tail(ring).store(*tail, SeqCst);
     }
 
     /// Whether the peer has published on its `ring` past our head.

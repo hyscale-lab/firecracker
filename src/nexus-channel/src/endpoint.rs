@@ -78,6 +78,42 @@ impl Endpoint {
         sender.finish()
     }
 
+    /// Submit an empty request and wait for a nonempty response. The peer
+    /// must complete the empty request before publishing the reply. Drain
+    /// that zero credit before returning so the next send starts clean.
+    /// Discard the endpoint after an error.
+    pub fn request_empty_into(
+        &mut self,
+        payload: &[u8; PAYLOAD_LEN],
+        body: &mut [u8],
+        deadline: Instant,
+    ) -> io::Result<[u8; PAYLOAD_LEN]> {
+        if body.is_empty() || self.rings.pending() != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "empty request needs a nonempty response and no outstanding send",
+            ));
+        }
+        if Instant::now() >= deadline {
+            return Err(timed_out());
+        }
+        // With no pending submissions, any advertised completion is invalid.
+        let _ = self.rings.peek(Ring::Comp)?;
+        self.rings.submit(Desc {
+            payload: *payload,
+            ..Desc::ZERO
+        })?;
+        let reply = self.recv_body_into(body, deadline)?;
+        let completion = self.rings.peek(Ring::Comp)?;
+        if !completion.is_some_and(|desc| desc.credit == 0) {
+            return Err(invalid(
+                "empty request needs a zero-credit completion".into(),
+            ));
+        }
+        self.rings.consume(Ring::Comp);
+        Ok(reply)
+    }
+
     /// Receives one copied, validated descriptor without returning its credit.
     /// `limit` bounds the remaining body bytes. An error leaves the offending
     /// submission unconsumed. Complete the chunk after using its bytes.
@@ -172,7 +208,7 @@ pub struct ReceivedChunk<'a> {
     offset: usize,
 }
 
-impl ReceivedChunk<'_> {
+impl<'a> ReceivedChunk<'a> {
     /// Bytes in this chunk.
     pub fn len(&self) -> usize {
         self.desc.len as usize
@@ -233,6 +269,26 @@ impl ReceivedChunk<'_> {
             credit: self.desc.len,
             ..Desc::ZERO
         })
+    }
+
+    /// Consume a whole empty request and include its completion in the first
+    /// publication of a nonempty reply. An abandoned reply before its first
+    /// chunk leaves the peer waiting until its deadline. Discard the local
+    /// endpoint if the reply fails or is abandoned.
+    pub fn reply_stream(
+        self,
+        payload: &[u8; PAYLOAD_LEN],
+        total: usize,
+        deadline: Instant,
+    ) -> io::Result<Sender<'a>> {
+        if !self.is_empty() || self.more() || total == 0 || self.endpoint.rings.pending() != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "coalesced reply needs a whole empty request, a nonempty response and no outstanding send",
+            ));
+        }
+        self.endpoint.rings.consume(Ring::Sub);
+        Ok(Sender::new(self.endpoint, *payload, total, deadline).replying_to_empty_request())
     }
 }
 
