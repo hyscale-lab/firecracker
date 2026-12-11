@@ -80,6 +80,189 @@ fn deadline() -> Instant {
 }
 
 #[test]
+fn empty_get_pairs_reply_and_completion_before_one_wake() {
+    let mut p = pair(8, 2, 2);
+    p.left.rings.submit(Desc::ZERO).unwrap();
+    assert!(p.left.rings.park(Ring::Sub));
+    let mut reply = p
+        .right
+        .recv_chunk(0, deadline())
+        .unwrap()
+        .reply_stream(&[2; PAYLOAD_LEN], 2, deadline())
+        .unwrap();
+    reply.send_piece(b"a").unwrap();
+    assert!(p.left.rings.peek(Ring::Sub).unwrap().is_none());
+    assert!(p.left.rings.peek(Ring::Comp).unwrap().is_none());
+    reply.send_piece(b"b").unwrap();
+    assert!(p.left.rings.peek(Ring::Sub).unwrap().is_some());
+    assert_eq!(p.left.rings.take(Ring::Comp).unwrap(), Some(Desc::ZERO));
+    p.left.rings.unpark().unwrap();
+    assert_eq!(p.left.stats().wakeups, 1);
+    let mut bytes = [0; 2];
+    p.left.recv_body_into(&mut bytes, deadline()).unwrap();
+    assert_eq!(&bytes, b"ab");
+    reply.finish().unwrap();
+    assert_eq!(p.right.stats().doorbells, 1);
+}
+
+#[test]
+fn empty_get_wraps_and_interoperates_with_synchronous_calls() {
+    let get = [1; PAYLOAD_LEN];
+    let control = [2; PAYLOAD_LEN];
+    let put = [3; PAYLOAD_LEN];
+    const BODY: &[u8] = b"body longer than a chunk";
+    for (client_coalesces, backend_coalesces) in [(true, true), (true, false), (false, true)] {
+        let Pair {
+            mut left,
+            mut right,
+            _fds,
+            ..
+        } = pair(7, 3, 2);
+        std::thread::scope(|scope| {
+            let receiver = scope.spawn(move || {
+                for _ in 0..9 {
+                    let req = right.recv_chunk(0, deadline()).unwrap();
+                    assert_eq!(req.payload(), get);
+                    let mut response = if backend_coalesces {
+                        req.reply_stream(&get, BODY.len(), deadline()).unwrap()
+                    } else {
+                        req.complete().unwrap();
+                        right.send_stream(&get, BODY.len(), deadline())
+                    };
+                    for piece in BODY.chunks(2) {
+                        response.send_piece(piece).unwrap();
+                    }
+                    response.finish().unwrap();
+                }
+                assert_eq!(right.recv_body_into(&mut [], deadline()).unwrap(), control);
+                right.send_body(&control, &[], deadline()).unwrap();
+                let mut received = [0; BODY.len()];
+                assert_eq!(right.recv_body_into(&mut received, deadline()).unwrap(), put);
+                assert_eq!(&received, BODY);
+                right.send_body(&put, &[], deadline()).unwrap();
+            });
+            for _ in 0..9 {
+                let mut received = [0; BODY.len()];
+                let reply = if client_coalesces {
+                    left.request_empty_into(&get, &mut received, deadline())
+                        .unwrap()
+                } else {
+                    left.send_body(&get, &[], deadline()).unwrap();
+                    left.recv_body_into(&mut received, deadline()).unwrap()
+                };
+                assert_eq!(&received, BODY);
+                assert_eq!(reply, get);
+                assert_eq!(left.rings.pending(), 0);
+            }
+            left.send_body(&control, &[], deadline()).unwrap();
+            assert_eq!(left.recv_body_into(&mut [], deadline()).unwrap(), control);
+            left.send_body(&put, BODY, deadline()).unwrap();
+            assert_eq!(left.recv_body_into(&mut [], deadline()).unwrap(), put);
+            receiver.join().unwrap();
+        });
+    }
+}
+
+#[test]
+fn empty_get_rejects_missing_nonzero_and_extra_completions() {
+    for (count, credit) in [(0, 0), (1, 1), (2, 0)] {
+        let Pair {
+            mut left,
+            mut right,
+            _fds,
+            ..
+        } = pair(8, 8, 2);
+        std::thread::scope(|scope| {
+            let bad_peer = scope.spawn(move || {
+                assert_eq!(right.recv_chunk(0, deadline()).unwrap().len(), 0);
+                right.rings.consume(Ring::Sub);
+                for _ in 0..count {
+                    right
+                        .rings
+                        .complete(Desc { credit, ..Desc::ZERO })
+                        .unwrap();
+                }
+                right.send_body(&[1; PAYLOAD_LEN], b"a", deadline()).unwrap();
+            });
+            let err = left
+                .request_empty_into(&[1; PAYLOAD_LEN], &mut [0], deadline())
+                .unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(left.rings.pending(), 1);
+            bad_peer.join().unwrap();
+        });
+    }
+}
+
+#[test]
+fn incomplete_reply_leaves_empty_request_unacknowledged() {
+    let Pair {
+        mut left,
+        mut right,
+        _fds,
+        ..
+    } = pair(8, 8, 2);
+    std::thread::scope(|scope| {
+        let peer = scope.spawn(move || {
+            let mut reply = right
+                .recv_chunk(0, deadline())
+                .unwrap()
+                .reply_stream(&[1; PAYLOAD_LEN], 2, deadline())
+                .unwrap();
+            reply.send_piece(b"a").unwrap();
+            assert_eq!(reply.finish().unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        });
+        assert_eq!(
+            left.request_empty_into(
+                &[1; PAYLOAD_LEN],
+                &mut [0; 2],
+                Instant::now() + Duration::from_millis(50),
+            )
+            .unwrap_err()
+            .kind(),
+            io::ErrorKind::TimedOut
+        );
+        assert!(left.rings.peek(Ring::Comp).unwrap().is_none());
+        peer.join().unwrap();
+    });
+}
+
+#[test]
+fn paired_publication_checks_reply_room_before_credit() {
+    let mut p = pair(8, 8, 2);
+    p.right.rings.submit(Desc::ZERO).unwrap();
+    p.right.rings.submit(Desc::ZERO).unwrap();
+    let err = p
+        .right
+        .rings
+        .submit_after_empty_completion(Desc::ZERO)
+        .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(p.consumer.header().comp_tail.load(SeqCst), 0);
+    assert_eq!(p.consumer.header().sub_tail.load(SeqCst), 2);
+}
+
+#[test]
+fn reply_requires_one_empty_request_and_a_clean_sender() {
+    for (len, flags, total, own_pending) in [(1, 0, 1, false), (0, DESC_MORE, 1, false), (0, 0, 0, false), (0, 0, 1, true)] {
+        let mut p = pair(8, 8, 2);
+        if own_pending {
+            p.right.rings.submit(Desc::ZERO).unwrap();
+        }
+        p.left.rings.submit(Desc { len, flags, ..Desc::ZERO }).unwrap();
+        let err = p
+            .right
+            .recv_chunk(8, deadline())
+            .unwrap()
+            .reply_stream(&[0; PAYLOAD_LEN], total, deadline())
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(p.right.rings.peek(Ring::Sub).unwrap().is_some());
+        assert!(p.left.rings.peek(Ring::Comp).unwrap().is_none());
+    }
+}
+
+#[test]
 fn streaming_wraps_with_small_rings_and_arbitrary_pieces() {
     let Pair {
         mut left,
