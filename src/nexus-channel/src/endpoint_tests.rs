@@ -225,8 +225,119 @@ fn empty_get_wraps_and_interoperates_with_synchronous_calls() {
 }
 
 #[test]
+fn previous_response_credit_and_next_request_wake_finish_once() {
+    let mut p = pair(8, 8, 1);
+    p.right.rings.submit(Desc { len: 7, ..Desc::ZERO }).unwrap();
+    p.left.rings.take(Ring::Sub).unwrap().unwrap();
+    assert!(p.right.rings.park(Ring::Comp));
+    p.left.rings.submit_after_completion(7, Desc::ZERO).unwrap();
+    p.right.rings.unpark().unwrap();
+    assert_eq!(p.left.stats().doorbells, 1);
+    assert_eq!(p.right.stats().wakeups, 1);
+    assert_eq!(p.right.rings.take(Ring::Comp).unwrap().unwrap().credit, 7);
+    assert_eq!(p.right.rings.take(Ring::Sub).unwrap(), Some(Desc::ZERO));
+}
+
+#[test]
+fn deferred_credit_spans_tiny_rings_then_drains_before_control_and_put() {
+    let get = [1; PAYLOAD_LEN];
+    let control = [2; PAYLOAD_LEN];
+    let put = [3; PAYLOAD_LEN];
+    for ring in [1, 2] {
+        let Pair { mut left, mut right, producer, _fds, .. } = pair(7, 3, ring);
+        std::thread::scope(|scope| {
+            let peer = scope.spawn(move || {
+                for byte in 1u8..=9 {
+                    let req = right.recv_chunk(0, deadline()).unwrap();
+                    assert_eq!(req.payload(), get);
+                    let mut tx = req.reply_stream(&get, 11, deadline()).unwrap();
+                    tx.send_piece(&[byte; 11]).unwrap();
+                    tx.finish().unwrap();
+                }
+                assert_eq!(right.recv_body_into(&mut [], deadline()).unwrap(), control);
+                right.send_body(&control, &[], deadline()).unwrap();
+                let mut data = [0; 11];
+                assert_eq!(right.recv_body_into(&mut data, deadline()).unwrap(), put);
+                assert_eq!(data, [9; 11]);
+                right.send_body(&put, &[], deadline()).unwrap();
+            });
+            let mut data = [0; 11];
+            {
+                let mut batch = left.empty_requests();
+                for byte in 1u8..=9 {
+                    let defer = byte != 9;
+                    let reply = batch.request_into(&get, &mut data, deadline(), defer).unwrap();
+                    assert_eq!(reply, get);
+                    assert_eq!(data, [byte; 11]);
+                    assert_eq!(batch.deferred_count(), usize::from(byte.min(8)));
+                    // Each body wraps after chunks of 3, 3, 1, 3, 1 bytes.
+                    assert_eq!(
+                        producer.header().comp_tail.load(SeqCst),
+                        u32::from(byte) * 5 - u32::from(defer)
+                    );
+                }
+                batch.flush().unwrap();
+            }
+            left.send_body(&control, &[], deadline()).unwrap();
+            assert_eq!(left.recv_body_into(&mut [], deadline()).unwrap(), control);
+            left.send_body(&put, &data, deadline()).unwrap();
+            assert_eq!(left.recv_body_into(&mut [], deadline()).unwrap(), put);
+            peer.join().unwrap();
+        });
+    }
+}
+
+#[test]
+fn deferred_credit_flushes_once_on_expiry_drop_and_explicit_exit() {
+    let get = [1; PAYLOAD_LEN];
+    for exit in ["expiry", "drop", "flush", "stall"] {
+        let Pair { mut left, mut right, producer, _fds, .. } = pair(8, 8, 1);
+        std::thread::scope(|scope| {
+            let peer = scope.spawn(move || {
+                let req = right.recv_chunk(0, deadline()).unwrap();
+                let end = if exit == "stall" {
+                    Instant::now() + Duration::from_millis(100)
+                } else {
+                    deadline()
+                };
+                let mut tx = req.reply_stream(&get, 1, end).unwrap();
+                tx.send_piece(b"a").unwrap();
+                if exit == "stall" {
+                    assert_eq!(tx.finish().unwrap_err().kind(), io::ErrorKind::TimedOut);
+                } else {
+                    tx.finish().unwrap();
+                }
+            });
+            let mut batch = left.empty_requests();
+            batch.request_into(&get, &mut [0], deadline(), true).unwrap();
+            assert_eq!(producer.header().comp_tail.load(SeqCst), 0);
+            match exit {
+                "expiry" => {
+                    let err = batch.request_into(&get, &mut [0], Instant::now(), true).unwrap_err();
+                    assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+                    assert_eq!(producer.header().comp_tail.load(SeqCst), 1);
+                }
+                "flush" => batch.flush().unwrap(),
+                "stall" => peer.join().unwrap(),
+                _ => {}
+            }
+            drop(batch);
+            assert_eq!(producer.header().comp_tail.load(SeqCst), 1);
+        });
+    }
+}
+
+#[test]
 fn empty_get_rejects_missing_nonzero_and_extra_completions() {
-    for (count, credit) in [(0, 0), (1, 1), (2, 0)] {
+    for (count, credit, len, defer) in [
+        (0, 0, 0, false),
+        (1, 1, 0, false),
+        (2, 0, 0, false),
+        (0, 0, 0, true),
+        (1, 1, 0, true),
+        (2, 0, 0, true),
+        (1, 0, 1, true),
+    ] {
         let Pair {
             mut left,
             mut right,
@@ -240,13 +351,14 @@ fn empty_get_rejects_missing_nonzero_and_extra_completions() {
                 for _ in 0..count {
                     right
                         .rings
-                        .complete(Desc { credit, ..Desc::ZERO })
+                        .complete(Desc { credit, len, ..Desc::ZERO })
                         .unwrap();
                 }
                 right.send_body(&[1; PAYLOAD_LEN], b"a", deadline()).unwrap();
             });
             let err = left
-                .request_empty_into(&[1; PAYLOAD_LEN], &mut [0], deadline())
+                .empty_requests()
+                .request_into(&[1; PAYLOAD_LEN], &mut [0], deadline(), defer)
                 .unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::InvalidData);
             assert_eq!(left.rings.pending(), 1);
@@ -296,7 +408,7 @@ fn paired_publication_checks_reply_room_before_credit() {
     let err = p
         .right
         .rings
-        .submit_after_empty_completion(Desc::ZERO)
+        .submit_after_completion(0, Desc::ZERO)
         .unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
     assert_eq!(p.consumer.header().comp_tail.load(SeqCst), 0);
