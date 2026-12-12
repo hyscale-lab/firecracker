@@ -6,11 +6,12 @@
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
+use std::ops::Range;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::time::Instant;
 
 use nexus_channel::chunk_range;
-use nexus_channel::relay::Status;
+use nexus_channel::relay::{Op, Request, Status};
 
 use super::conns::{Conn, Kind, Waiting, sockaddr, tcp_socket};
 use super::uring::Dir;
@@ -18,6 +19,22 @@ use super::{Failure, Outcome, Relay};
 use crate::io_uring::IoUringError;
 use crate::logger::error;
 use crate::rate_limiter::{RateLimiter, TokenType};
+
+/// A validated header just posted in this drain. No CQE can be reaped
+/// before the next request is admitted or this candidate is discarded.
+pub(super) struct Header {
+    id: u32,
+    tag: u64,
+    range: Range<usize>,
+}
+
+impl Header {
+    fn matches(&self, id: u32, tag: u64, range: &Range<usize>) -> bool {
+        self.id == id
+            && self.tag.checked_add(1) == Some(tag)
+            && (self.range.end <= range.start || range.end <= self.range.start)
+    }
+}
 
 impl Relay {
     /// Gives `sock` a number: a free slot of the table, and the same slot of
@@ -126,12 +143,13 @@ impl Relay {
     pub(super) fn transfer(
         &mut self,
         dir: Dir,
-        tag: u64,
+        request: Request,
         deadline: Instant,
-        id: u32,
-        offset: u64,
-        len: u32,
+        (id, offset, len): (u32, u64, u32),
+        header: &mut Option<Header>,
     ) -> bool {
+        let previous = header.take();
+        let tag = request.tag;
         // Check on guest data: the range must lie inside the wire buffer. An
         // empty Receive is refused, so that a count of zero is never success.
         let range = chunk_range(offset, len, self.wire.size())
@@ -162,6 +180,11 @@ impl Relay {
         let addr = self.wire.as_ptr() as usize + range.start;
         match self.sockets.transfer(id, dir, addr, len) {
             Ok(()) => {
+                if matches!(request.op, Op::SendPaired { .. }) {
+                    *header = Some(Header { id, tag, range });
+                } else if dir == Dir::In {
+                    conn.paired = previous.is_some_and(|h| h.matches(id, tag, &range));
+                }
                 conn.in_flight += 1;
                 conn.waiting[dir as usize] = Some(Waiting {
                     tag,
@@ -217,4 +240,22 @@ pub(super) fn consume(limiter: &mut RateLimiter, len: u32) -> bool {
         return false;
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn header_requires_same_stream_next_tag_and_disjoint_ranges() {
+        let mut h = Header { id: 2, tag: 9, range: 32..48 };
+        assert!(h.matches(2, 10, &(0..32)));
+        assert!(h.matches(2, 10, &(48..90)));
+        assert!(!h.matches(2, 10, &(0..33)));
+        assert!(!h.matches(3, 10, &(0..32)));
+        assert!(!h.matches(2, 9, &(0..32)));
+        assert!(!h.matches(2, 11, &(0..32)));
+        h.tag = u64::MAX;
+        assert!(!h.matches(2, 0, &(0..32)));
+    }
 }

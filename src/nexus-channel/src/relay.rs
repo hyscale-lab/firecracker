@@ -58,6 +58,10 @@ pub enum Op {
     /// Receives at most `len` bytes into the wire buffer at `offset`. The
     /// reply's value is the number of bytes received, at least one.
     Receive { conn: u32, offset: u64, len: u32 },
+    /// Send a 16-byte header. The caller waits for both this completion
+    /// and the immediately following Receive on the same stream (tag + 1,
+    /// disjoint wire ranges). The latter may supply the only wake.
+    SendPaired { conn: u32, offset: u64, len: u32 },
     /// Closes a connection or a listener and frees its number.
     Close { conn: u32 },
     /// Opens the relay's RDMA connection, to a peer that listens on TCP for
@@ -80,7 +84,7 @@ pub enum Op {
 /// One submission of channel 2.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Request {
-    /// Returned in the reply. The relay does not read it.
+    /// Returned in the reply. SendPaired also uses it to match the next request.
     pub tag: u64,
     /// How long the operation may wait, from when the relay takes it. Listen
     /// and Close do not wait.
@@ -112,6 +116,10 @@ impl Request {
             Op::Receive { conn, offset, len } => {
                 (desc.offset, desc.len) = (offset, len);
                 (5, conn)
+            }
+            Op::SendPaired { conn, offset, len } => {
+                (desc.offset, desc.len) = (offset, len);
+                (12, conn)
             }
             Op::Close { conn } => (6, conn),
             Op::RdmaConnect { addr, port } => {
@@ -176,6 +184,10 @@ impl Request {
                 remote: u64::from_ne_bytes(get(p, REMOTE)),
             },
             11 => Op::RdmaClose,
+            // SendPaired has no flags or auxiliary arguments.
+            12 if desc.flags != 0 || desc.credit != 0 || desc.pad != 0
+                || p[ADDR..].iter().any(|&byte| byte != 0) => return Err(tag),
+            12 if len == 16 => Op::SendPaired { conn: arg, offset, len },
             _ => return Err(tag),
         };
         Ok(Self {
@@ -289,6 +301,7 @@ mod tests {
                 offset: 12,
                 len: u32::MAX,
             },
+            Op::SendPaired { conn: 9, offset: 4096, len: 16 },
             Op::Close { conn: 5 },
             Op::RdmaConnect { addr, port: 9201 },
             Op::SendMessage {
@@ -323,9 +336,29 @@ mod tests {
             op: Op::Close { conn: 1 },
         }
         .encode();
-        for opcode in [0u32, 12, u32::MAX] {
+        for opcode in [0u32, 13, u32::MAX] {
             put(&mut desc.payload, CODE, opcode.to_ne_bytes());
             assert_eq!(Request::decode(&desc), Err(99));
+        }
+    }
+
+    #[test]
+    fn opt_in_tcp_rejects_reserved_fields_and_bad_lengths() {
+        let op = Op::SendPaired { conn: 7, offset: 0, len: 16 };
+        let desc = Request { tag: 5, timeout_ms: 20, op }.encode();
+        for bad in [
+            Desc { flags: 1, ..desc },
+            Desc { credit: 1, ..desc },
+            Desc { pad: 1, ..desc },
+            Desc { len: 0, ..desc },
+            Desc { len: 17, ..desc },
+        ] {
+            assert_eq!(Request::decode(&bad), Err(5));
+        }
+        for index in ADDR..PAYLOAD_LEN {
+            let mut bad = desc;
+            bad.payload[index] = 1;
+            assert_eq!(Request::decode(&bad), Err(5));
         }
     }
 

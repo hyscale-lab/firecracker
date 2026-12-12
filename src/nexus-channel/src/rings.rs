@@ -157,6 +157,13 @@ impl Rings {
         self.push(Ring::Comp, desc)
     }
 
+    /// Publish a successful paired Send without consuming the sleep sequence.
+    /// The caller must complete its pending Receive with normal notification,
+    /// even when that Receive fails or times out.
+    pub fn complete_paired_send(&mut self, desc: Desc) {
+        self.publish(Ring::Comp, desc);
+    }
+
     /// Copies out the descriptor at our head of the peer's `ring`, or `None`
     /// if the peer has published nothing new, and leaves it there: the next
     /// call reads the slot again. The caller validates the copy and then

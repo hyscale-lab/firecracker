@@ -193,6 +193,9 @@ impl Relay {
     fn drain(&mut self) {
         // Bounded, so that a guest which publishes as fast as it is answered
         // cannot keep the VMM thread here.
+        // Only contiguous admissions in this turn can share a wake. A
+        // limiter stall or split drain leaves normal notifications intact.
+        let mut header = None;
         for _ in 0..self.rings.ring_len() {
             if self.dead {
                 return;
@@ -214,6 +217,7 @@ impl Relay {
                             (request, Instant::now() + wait)
                         }
                         Err(tag) => {
+                            header = None;
                             self.answer(tag, Err((Status::BadOp, 0)));
                             continue;
                         }
@@ -230,7 +234,10 @@ impl Relay {
                     Err(err) => return self.stop(&err),
                 },
             };
-            if !self.start(request, deadline) {
+            if !matches!(request.op, Op::Receive { .. }) {
+                header = None;
+            }
+            if !self.start(request, deadline, &mut header) {
                 // Not asleep: the limiter's timer brings us back, not the guest.
                 self.stalled = Some((request, deadline));
                 return;
@@ -244,7 +251,12 @@ impl Relay {
 
     /// Starts one operation. False if a rate limiter refused it: nothing was
     /// done, and it must be started again later.
-    fn start(&mut self, request: Request, deadline: Instant) -> bool {
+    fn start(
+        &mut self,
+        request: Request,
+        deadline: Instant,
+        header: &mut Option<ops::Header>,
+    ) -> bool {
         let tag = request.tag;
         match request.op {
             Op::Connect { addr, port } => {
@@ -263,11 +275,11 @@ impl Relay {
                     self.answer(tag, done);
                 }
             }
-            Op::Send { conn, offset, len } => {
-                return self.transfer(Dir::Out, tag, deadline, conn, offset, len);
+            Op::Send { conn, offset, len } | Op::SendPaired { conn, offset, len } => {
+                return self.transfer(Dir::Out, request, deadline, (conn, offset, len), header);
             }
             Op::Receive { conn, offset, len } => {
-                return self.transfer(Dir::In, tag, deadline, conn, offset, len);
+                return self.transfer(Dir::In, request, deadline, (conn, offset, len), header);
             }
             Op::Close { conn } => {
                 let done = self.close(conn);

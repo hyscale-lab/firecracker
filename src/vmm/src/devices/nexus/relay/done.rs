@@ -9,11 +9,29 @@ use std::time::{Duration, Instant};
 use nexus_channel::relay::{Reply, Status};
 
 use super::Relay;
-use super::conns::{Kind, Waiting, tcp_nodelay};
+use super::conns::{Conn, Kind, Waiting, tcp_nodelay};
 use super::rdma::Rdma;
 use super::uring::Dir;
 use crate::logger::error;
 use crate::rate_limiter::TokenType;
+
+/// Only the first CQE can share the other operation's wake. In particular
+/// after a Receive-first completion the guest may already have reparked.
+fn quiet_send(conn: &mut Conn, dir: Dir, result: Result<u32, i32>, waiting: &Waiting) -> bool {
+    if !std::mem::take(&mut conn.paired)
+        || dir != Dir::Out
+        || conn.closed
+        || result != Ok(waiting.len)
+        || waiting.expired
+    {
+        return false;
+    }
+    let now = Instant::now();
+    waiting.deadline > now
+        && conn.waiting[Dir::In as usize]
+            .as_ref()
+            .is_some_and(|recv| !recv.expired && recv.deadline > now)
+}
 
 impl Relay {
     /// Handles the operations that io_uring has completed.
@@ -55,7 +73,8 @@ impl Relay {
                 }
                 Kind::Stream => {
                     if let Some(waiting) = waiting {
-                        self.transferred(token.dir, result, &waiting);
+                        let quiet = quiet_send(conn, token.dir, result, &waiting);
+                        self.transferred(token.dir, result, &waiting, quiet);
                     }
                 }
             }
@@ -112,7 +131,7 @@ impl Relay {
     }
 
     /// A send or a receive completed.
-    pub(super) fn transferred(&mut self, dir: Dir, result: Result<u32, i32>, waiting: &Waiting) {
+    fn transferred(&mut self, dir: Dir, result: Result<u32, i32>, waiting: &Waiting, quiet: bool) {
         let count = result.unwrap_or(0).min(waiting.len);
         if dir == Dir::In {
             let unused = u64::from(waiting.len - count);
@@ -127,12 +146,17 @@ impl Relay {
             Ok(_) | Err(libc::EPIPE | libc::ECONNRESET) => (Status::Closed, 0),
             Err(errno) => (Status::Io, errno.unsigned_abs()),
         };
-        self.reply(Reply {
+        let reply = Reply {
             tag: waiting.tag,
             status,
             value: count,
             errno,
-        });
+        };
+        if quiet {
+            self.rings.complete_paired_send(reply.encode());
+        } else {
+            self.reply(reply);
+        }
     }
 
     /// Ends the operations whose deadline has passed. A connection is shut
@@ -192,5 +216,51 @@ impl Relay {
             // nothing.
             self.armed = next;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn waiting() -> Waiting {
+        Waiting {
+            tag: 1,
+            deadline: Instant::now() + Duration::from_secs(20),
+            len: 16,
+            expired: false,
+        }
+    }
+
+    #[test]
+    fn only_a_full_send_first_can_share_the_receive_wake() {
+        let fd = std::fs::File::open("/dev/null").unwrap();
+        let mut conn = Conn::new(fd.into(), Kind::Stream);
+        conn.waiting[Dir::In as usize] = Some(waiting());
+        assert!(!quiet_send(&mut conn, Dir::Out, Ok(16), &waiting()));
+        conn.paired = true;
+        assert!(quiet_send(&mut conn, Dir::Out, Ok(16), &waiting()));
+        assert!(!quiet_send(&mut conn, Dir::In, Ok(4), &waiting()));
+        conn.paired = true;
+        assert!(!quiet_send(&mut conn, Dir::In, Ok(4), &waiting()));
+        assert!(!quiet_send(&mut conn, Dir::Out, Ok(16), &waiting()));
+        for result in [Err(libc::EPIPE), Ok(0), Ok(15)] {
+            conn.paired = true;
+            assert!(!quiet_send(&mut conn, Dir::Out, result, &waiting()));
+            assert!(!conn.paired);
+        }
+        for recv in [
+            None,
+            Some(Waiting { expired: true, ..waiting() }),
+            Some(Waiting { deadline: Instant::now(), ..waiting() }),
+        ] {
+            conn.waiting[Dir::In as usize] = recv;
+            conn.paired = true;
+            assert!(!quiet_send(&mut conn, Dir::Out, Ok(16), &waiting()));
+        }
+        conn.waiting[Dir::In as usize] = Some(waiting());
+        conn.paired = true;
+        conn.closed = true;
+        assert!(!quiet_send(&mut conn, Dir::Out, Ok(16), &waiting()));
     }
 }
