@@ -45,6 +45,8 @@ pub(super) struct Conn {
     pub waiting: [Option<Waiting>; 2],
     /// io_uring operations on the socket that have not completed.
     pub in_flight: u8,
+    /// Both halves of an opted-in pair are in flight. The first CQE clears it.
+    pub paired: bool,
     /// The number is no longer the guest's: it closed the connection, or
     /// its Connect failed. Invariant: the slot is freed only when this is
     /// set and nothing is in flight, so a completion always finds the
@@ -64,6 +66,7 @@ impl Conn {
             kind,
             waiting: [None, None],
             in_flight: 0,
+            paired: false,
             closed: false,
             hidden: false,
         }

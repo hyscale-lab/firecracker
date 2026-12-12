@@ -141,6 +141,28 @@ fn paired_submissions_race_park_and_wait_for_both_completions() {
 }
 
 #[test]
+fn quiet_send_publishes_but_preserves_the_receive_wake() {
+    let mut p = pair(8, 2, 2);
+    let (tx, rx) = (&mut p.left.rings, &mut p.right.rings);
+    let send = Desc { len: 16, ..Desc::ZERO };
+    let receive = Desc { len: 1, ..Desc::ZERO };
+    for wake in 1..=8 {
+        tx.submit_pair(send, receive).unwrap();
+        assert_eq!(rx.take(Ring::Sub).unwrap(), Some(send));
+        assert_eq!(rx.take(Ring::Sub).unwrap(), Some(receive));
+        assert!(tx.park(Ring::Comp));
+        rx.complete_paired_send(send);
+        assert_eq!(rx.stats.doorbells, wake - 1);
+        assert_eq!(tx.peek(Ring::Comp).unwrap(), Some(send));
+        rx.complete(receive).unwrap();
+        tx.unpark().unwrap();
+        assert_eq!(tx.stats.wakeups, wake);
+        assert_eq!(tx.take(Ring::Comp).unwrap(), Some(send));
+        assert_eq!(tx.take(Ring::Comp).unwrap(), Some(receive));
+    }
+}
+
+#[test]
 fn empty_get_pairs_reply_and_completion_before_one_wake() {
     let mut p = pair(8, 2, 2);
     p.left.rings.submit(Desc::ZERO).unwrap();
