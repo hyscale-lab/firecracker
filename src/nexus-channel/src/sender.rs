@@ -101,7 +101,7 @@ impl<'a> Sender<'a> {
                 ..Desc::ZERO
             };
             if std::mem::take(&mut self.complete_empty_request) {
-                self.endpoint.rings.submit_after_empty_completion(desc)?;
+                self.endpoint.rings.submit_after_completion(0, desc)?;
             } else {
                 self.endpoint.rings.submit(desc)?;
             }

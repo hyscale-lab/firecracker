@@ -88,6 +88,23 @@ impl Endpoint {
         body: &mut [u8],
         deadline: Instant,
     ) -> io::Result<[u8; PAYLOAD_LEN]> {
+        self.empty_requests().request_into(payload, body, deadline, false)
+    }
+
+    /// Borrow this endpoint for sequential empty requests. Flush before
+    /// idling or switching protocols. Discard the endpoint after an error.
+    pub fn empty_requests(&mut self) -> EmptyRequests<'_> {
+        EmptyRequests { endpoint: self, credit: None, deferred: 0 }
+    }
+
+    fn request(
+        &mut self,
+        payload: &[u8; PAYLOAD_LEN],
+        body: &mut [u8],
+        deadline: Instant,
+        credit: &mut Option<u32>,
+        defer: bool,
+    ) -> io::Result<[u8; PAYLOAD_LEN]> {
         if body.is_empty() || self.rings.pending() != 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -99,13 +116,25 @@ impl Endpoint {
         }
         // With no pending submissions, any advertised completion is invalid.
         let _ = self.rings.peek(Ring::Comp)?;
-        self.rings.submit(Desc {
+        let request = Desc {
             payload: *payload,
             ..Desc::ZERO
-        })?;
-        let reply = self.recv_body_into(body, deadline)?;
+        };
+        // With no pending sends a slot is guaranteed. After publication
+        // even a failed doorbell must never cause a second credit return.
+        match credit.take() {
+            Some(n) => self.rings.submit_after_completion(n, request)?,
+            None => self.rings.submit(request)?,
+        }
+        let reply = if defer {
+            let (reply, n) = self.recv_exact(body, deadline)?;
+            *credit = Some(n);
+            reply
+        } else {
+            self.recv_body_into(body, deadline)?
+        };
         let completion = self.rings.peek(Ring::Comp)?;
-        if !completion.is_some_and(|desc| desc.credit == 0) {
+        if completion != Some(Desc::ZERO) {
             return Err(invalid(
                 "empty request needs a zero-credit completion".into(),
             ));
@@ -156,6 +185,17 @@ impl Endpoint {
         body: &mut [u8],
         deadline: Instant,
     ) -> io::Result<[u8; PAYLOAD_LEN]> {
+        let (payload, credit) = self.recv_exact(body, deadline)?;
+        self.rings.complete(Desc { credit, ..Desc::ZERO })?;
+        Ok(payload)
+    }
+
+    // Consume the entire body, returning just its final credit to the caller.
+    fn recv_exact(
+        &mut self,
+        body: &mut [u8],
+        deadline: Instant,
+    ) -> io::Result<([u8; PAYLOAD_LEN], u32)> {
         let mut received = 0;
         loop {
             let chunk = self.recv_chunk(body.len() - received, deadline)?;
@@ -167,12 +207,13 @@ impl Endpoint {
                 )));
             }
             chunk.read_into(&mut body[received..end])?;
-            let (more, payload) = (chunk.more(), chunk.payload());
+            if !chunk.more() {
+                let result = (chunk.payload(), chunk.desc.len);
+                self.rings.consume(Ring::Sub);
+                return Ok(result);
+            }
             chunk.complete()?;
             received = end;
-            if !more {
-                return Ok(payload);
-            }
         }
     }
 
@@ -196,6 +237,55 @@ impl Endpoint {
                 return Ok(payload);
             }
         }
+    }
+}
+
+/// A session can hold one copied final response credit. It never holds
+/// shared data or permits another send while that credit is outstanding.
+#[derive(Debug)]
+pub struct EmptyRequests<'a> {
+    endpoint: &'a mut Endpoint,
+    credit: Option<u32>,
+    deferred: usize,
+}
+
+impl EmptyRequests<'_> {
+    /// Set `defer` only if the next call will follow promptly. The next
+    /// request publishes the previous final credit before its descriptor.
+    /// All intermediate chunks still return credit immediately.
+    pub fn request_into(
+        &mut self,
+        payload: &[u8; PAYLOAD_LEN],
+        body: &mut [u8],
+        deadline: Instant,
+        defer: bool,
+    ) -> io::Result<[u8; PAYLOAD_LEN]> {
+        let result = self.endpoint.request(payload, body, deadline, &mut self.credit, defer);
+        if result.is_err() {
+            let _ = self.flush();
+        } else if self.credit.is_some() {
+            self.deferred += 1;
+        }
+        result
+    }
+
+    /// Successful calls that withheld their final credit.
+    pub fn deferred_count(&self) -> usize {
+        self.deferred
+    }
+
+    /// Report notification errors on normal exit. Drop is best effort.
+    pub fn flush(&mut self) -> io::Result<()> {
+        if let Some(credit) = self.credit.take() {
+            self.endpoint.rings.complete(Desc { credit, ..Desc::ZERO })?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for EmptyRequests<'_> {
+    fn drop(&mut self) {
+        let _ = self.flush();
     }
 }
 

@@ -141,13 +141,12 @@ impl Rings {
         Ok(())
     }
 
-    /// Acknowledge the consumed empty request and publish its first reply
-    /// chunk before notifying the peer. A peer that sees the reply can
-    /// already consume the request completion, even if it never sleeps.
-    pub(crate) fn submit_after_empty_completion(&mut self, reply: Desc) -> io::Result<()> {
+    /// Publish a consumed descriptor's completion before the submission.
+    /// Notify once, whether the peer waits for credit or the next request.
+    pub(crate) fn submit_after_completion(&mut self, credit: u32, sub: Desc) -> io::Result<()> {
         self.check_submit_room(1)?;
-        self.publish(Ring::Comp, Desc::ZERO);
-        self.push(Ring::Sub, reply)
+        self.publish(Ring::Comp, Desc { credit, ..Desc::ZERO });
+        self.push(Ring::Sub, sub)
     }
 
     /// Publishes the completion of a submission that was taken. The ring has
