@@ -117,15 +117,25 @@ impl Rings {
     /// Publishes a submission. Fails while `pending()` is `ring_len`: take a
     /// completion first.
     pub fn submit(&mut self, desc: Desc) -> io::Result<()> {
-        self.check_submit_room()?;
+        self.check_submit_room(1)?;
         self.push(Ring::Sub, desc)
     }
 
-    fn check_submit_room(&self) -> io::Result<()> {
-        if self.pending() >= self.ring_len() {
+    /// Publishes two submissions with one tail store and one wake check.
+    /// A full or nearly full ring leaves both descriptors untouched.
+    pub fn submit_pair(&mut self, first: Desc, second: Desc) -> io::Result<()> {
+        self.check_submit_room(2)?;
+        let tail = &mut self.tail[Ring::Sub as usize];
+        self.own.write(Ring::Sub, *tail, first);
+        *tail = tail.wrapping_add(1);
+        self.push(Ring::Sub, second)
+    }
+
+    fn check_submit_room(&self, count: u32) -> io::Result<()> {
+        if self.ring_len().saturating_sub(self.pending()) < count {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
-                "every submission of the ring waits for its completion",
+                "insufficient submission slots until completions are consumed",
             ));
         }
         Ok(())
@@ -135,7 +145,7 @@ impl Rings {
     /// chunk before notifying the peer. A peer that sees the reply can
     /// already consume the request completion, even if it never sleeps.
     pub(crate) fn submit_after_empty_completion(&mut self, reply: Desc) -> io::Result<()> {
-        self.check_submit_room()?;
+        self.check_submit_room(1)?;
         self.publish(Ring::Comp, Desc::ZERO);
         self.push(Ring::Sub, reply)
     }

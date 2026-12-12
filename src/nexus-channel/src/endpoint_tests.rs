@@ -80,6 +80,67 @@ fn deadline() -> Instant {
 }
 
 #[test]
+fn paired_submissions_reserve_both_slots_and_wrap_with_one_wake() {
+    let first = Desc { len: 1, ..Desc::ZERO };
+    let second = Desc { len: 2, ..Desc::ZERO };
+    for len in [1, 2] {
+        let mut p = pair(8, 2, len);
+        let (tx, rx) = (&mut p.left.rings, &mut p.right.rings);
+        if len == 2 {
+            tx.submit(Desc::ZERO).unwrap();
+            rx.take(Ring::Sub).unwrap().unwrap();
+        }
+        let err = tx.submit_pair(first, second).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(tx.pending(), len - 1);
+        assert_eq!(p.producer.read(Ring::Sub, len - 1), Desc::ZERO);
+        assert_eq!(rx.take(Ring::Sub).unwrap(), None);
+        if len == 1 {
+            continue;
+        }
+        rx.complete(Desc::ZERO).unwrap();
+        tx.take(Ring::Comp).unwrap().unwrap();
+        // The private tail is now at the last ring slot.
+        assert!(rx.park(Ring::Sub));
+        tx.submit_pair(first, second).unwrap();
+        assert_eq!(tx.pending(), 2);
+        rx.unpark().unwrap();
+        assert_eq!(rx.stats.wakeups, 1);
+        assert_eq!(tx.stats.doorbells, 1);
+        assert_eq!(rx.take(Ring::Sub).unwrap(), Some(first));
+        assert_eq!(rx.take(Ring::Sub).unwrap(), Some(second));
+        assert_eq!(rx.take(Ring::Sub).unwrap(), None);
+    }
+}
+
+#[test]
+fn paired_submissions_race_park_and_wait_for_both_completions() {
+    let Pair { mut left, mut right, _fds, .. } = pair(8, 2, 2);
+    let first = Desc { len: 1, ..Desc::ZERO };
+    let second = Desc { len: 2, ..Desc::ZERO };
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            for _ in 0..128 {
+                right.rings.wait(Ring::Sub, deadline()).unwrap();
+                assert_eq!(right.rings.take(Ring::Sub).unwrap(), Some(first));
+                assert_eq!(right.rings.take(Ring::Sub).unwrap(), Some(second));
+                right.rings.complete(second).unwrap();
+                std::thread::yield_now();
+                right.rings.complete(first).unwrap();
+            }
+        });
+        for _ in 0..128 {
+            left.rings.submit_pair(first, second).unwrap();
+            for reply in [second, first] {
+                left.rings.wait(Ring::Comp, deadline()).unwrap();
+                assert_eq!(left.rings.take(Ring::Comp).unwrap(), Some(reply));
+            }
+            assert_eq!(left.rings.pending(), 0);
+        }
+    });
+}
+
+#[test]
 fn empty_get_pairs_reply_and_completion_before_one_wake() {
     let mut p = pair(8, 2, 2);
     p.left.rings.submit(Desc::ZERO).unwrap();
