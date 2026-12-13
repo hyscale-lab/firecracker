@@ -13,25 +13,34 @@
 //! least as many submissions as we have consumed completions.
 
 use std::io;
-use std::os::fd::RawFd;
+use std::os::fd::{AsRawFd, RawFd};
 use std::sync::atomic::Ordering::SeqCst;
 use std::time::{Duration, Instant};
 
 use crate::layout::{Desc, Ring, ring_count};
 use crate::map::{Control, Region};
 
-/// How an endpoint sleeps and how it wakes its peer. Between host processes
-/// both descriptors are eventfds and `ring` is [`ring_eventfd`]. In a guest
-/// both are the channel device, see [`Device::open`](crate::Device::open).
-#[derive(Debug, Clone, Copy)]
-pub struct Wake {
-    /// Readable once the peer has rung its doorbell. A read of 8 bytes
-    /// returns how often it rang and clears it, and does not block.
-    pub wait_fd: RawFd,
-    /// Passed to `ring`.
-    pub doorbell_fd: RawFd,
-    /// Rings the doorbell that makes the peer's `wait_fd` readable.
-    pub ring: fn(RawFd) -> io::Result<()>,
+/// A guest owns its device. Host eventfds stay owned by the caller.
+#[derive(Debug)]
+pub enum Wake {
+    Device(std::fs::File),
+    EventFds { wait_fd: RawFd, doorbell_fd: RawFd },
+}
+
+impl Wake {
+    fn wait_fd(&self) -> RawFd {
+        match self {
+            Self::Device(file) => file.as_raw_fd(),
+            Self::EventFds { wait_fd, .. } => *wait_fd,
+        }
+    }
+
+    pub fn ring(&self) -> io::Result<()> {
+        match self {
+            Self::Device(file) => crate::device::ring_device(file.as_raw_fd()),
+            Self::EventFds { doorbell_fd, .. } => ring_eventfd(*doorbell_fd),
+        }
+    }
 }
 
 /// Rings an eventfd doorbell.
@@ -221,7 +230,7 @@ impl Rings {
         if seq != 0 && seq != self.rung {
             self.rung = seq;
             self.stats.doorbells += 1;
-            (self.wake.ring)(self.wake.doorbell_fd)?;
+            self.wake.ring()?;
         }
         Ok(())
     }
@@ -262,7 +271,7 @@ impl Rings {
             if !self.park(ring) {
                 return Ok(());
             }
-            if !poll_until(self.wake.wait_fd, deadline)? {
+            if !poll_until(self.wake.wait_fd(), deadline)? {
                 self.own.header().sleeping.store(0, SeqCst);
                 return Err(timed_out());
             }
@@ -302,7 +311,7 @@ impl Rings {
     /// for that publish.
     pub fn unpark(&mut self) -> io::Result<()> {
         self.own.header().sleeping.store(0, SeqCst);
-        self.stats.wakeups += clear(self.wake.wait_fd)?;
+        self.stats.wakeups += clear(self.wake.wait_fd())?;
         Ok(())
     }
 }

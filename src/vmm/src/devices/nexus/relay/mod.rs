@@ -38,7 +38,7 @@ use std::time::{Duration, Instant};
 use conns::Table;
 use event_manager::{EventOps, Events, MutEventSubscriber};
 use nexus_channel::relay::{Op, Reply, Request, Status};
-use nexus_channel::{Region, Ring, Rings, Wake, ring_eventfd};
+use nexus_channel::{Region, Ring, Rings, Wake};
 use rdma::{Rdma, State};
 use uring::{Dir, Sockets};
 use utils::time::TimerFd;
@@ -122,10 +122,9 @@ impl Relay {
             })
             .map_err(|err| RelayError::Map(name, err))
         };
-        let wake = Wake {
+        let wake = Wake::EventFds {
             wait_fd: objects.wakeup.as_raw_fd(),
             doorbell_fd: objects.doorbell.as_raw_fd(),
-            ring: ring_eventfd,
         };
         // No spin: the relay never waits in `rings`.
         let rings = Rings::new(

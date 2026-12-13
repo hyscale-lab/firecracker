@@ -4,7 +4,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::atomic::Ordering::SeqCst;
 
 use super::*;
-use crate::{Control, ctrl_len, ring_eventfd};
+use crate::{Control, ctrl_len};
 
 struct Pair {
     left: Endpoint,
@@ -51,10 +51,9 @@ fn pair(area: usize, chunk: u32, ring: u32) -> Pair {
             ring,
             chunk,
             Duration::ZERO,
-            Wake {
+            Wake::EventFds {
                 wait_fd: events[index].as_raw_fd(),
                 doorbell_fd: events[1 - index].as_raw_fd(),
-                ring: ring_eventfd,
             },
         )
         .unwrap()
