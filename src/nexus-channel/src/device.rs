@@ -6,7 +6,7 @@
 
 use std::fs::OpenOptions;
 use std::io;
-use std::os::fd::{IntoRawFd, RawFd};
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
@@ -45,21 +45,20 @@ pub struct Device {
 
 impl Device {
     /// Opens the endpoint behind a device node, `/dev/nexus-<id>`. The
-    /// descriptor is never closed: `wake` uses it for as long as the process
-    /// lives.
+    /// descriptor follows the wake handle into the endpoint.
     pub fn open(path: &Path) -> io::Result<Self> {
         let context = |what: &str, err: io::Error| {
             io::Error::new(err.kind(), format!("{what} {}: {err}", path.display()))
         };
         // Non-blocking, as `Wake::wait_fd` must be: a read that finds no
         // wakeup returns instead of blocking.
-        let fd = OpenOptions::new()
+        let file = OpenOptions::new()
             .read(true)
             .write(true)
             .custom_flags(libc::O_NONBLOCK)
             .open(path)
-            .map_err(|err| context("open", err))?
-            .into_raw_fd();
+            .map_err(|err| context("open", err))?;
+        let fd = file.as_raw_fd();
         let mut sizes = Sizes::default();
         // SAFETY: the driver writes one `struct nexus_sizes` to the pointer,
         // which is what `sizes` is.
@@ -80,17 +79,13 @@ impl Device {
             own: map(MAP_OWN, sizes.ctrl, true)?,
             peer: map(MAP_PEER, sizes.ctrl, false)?,
             shared: map(MAP_SHARED, sizes.shared, true)?,
-            wake: Wake {
-                wait_fd: fd,
-                doorbell_fd: fd,
-                ring: ring_device,
-            },
+            wake: Wake::Device(file),
         })
     }
 }
 
 /// Rings the doorbell through the driver, which writes the doorbell register.
-fn ring_device(fd: RawFd) -> io::Result<()> {
+pub(crate) fn ring_device(fd: RawFd) -> io::Result<()> {
     // SAFETY: this ioctl takes no argument.
     if unsafe { libc::ioctl(fd, IOC_DOORBELL as libc::Ioctl) } < 0 {
         let err = io::Error::last_os_error();
@@ -100,4 +95,27 @@ fn ring_device(fd: RawFd) -> io::Result<()> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_open_closes_the_device() {
+        // Use a unique file so other tests opening descriptors cannot affect the check.
+        let path = std::env::temp_dir().join(format!("nexus-device-{}", std::process::id()));
+        std::fs::File::create_new(&path).unwrap();
+        let err = Device::open(&path).unwrap_err();
+        let open = std::fs::read_dir("/proc/self/fd").unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .path()
+                .read_link()
+                .is_ok_and(|target| target == path)
+        });
+        std::fs::remove_file(path).unwrap();
+        assert!(err.to_string().contains("get the region sizes"));
+        assert!(!open);
+    }
 }
