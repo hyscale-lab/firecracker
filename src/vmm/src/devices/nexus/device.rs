@@ -68,9 +68,14 @@ impl NexusDevice {
         // and KVM can map it with huge pages.
         let mut bars = Bars::default();
         let mut allocate = |bar, size, prefetchable| {
-            let range = vm
-                .resource_allocator()
-                .mmio64_memory
+            // Linux relocates non-prefetchable BARs out of the prefetchable high window.
+            // Our MMIO handler and doorbell stay at the address assigned here.
+            let mut resources = vm.resource_allocator();
+            let window = match prefetchable {
+                BarPrefetchable::No => &mut resources.mmio32_memory,
+                BarPrefetchable::Yes => &mut resources.mmio64_memory,
+            };
+            let range = window
                 .allocate(size, size, AllocPolicy::FirstMatch)
                 .map_err(NexusError::Allocate)?;
             bars.set_bar_64(bar, range.start(), size, prefetchable);
@@ -374,5 +379,30 @@ impl BusDevice for NexusDevice {
 
     fn write(&mut self, base: u64, offset: u64, data: &[u8]) -> Option<Arc<Barrier>> {
         self.write_bar(base, offset, data)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::builder::tests::default_vmm_with_pci;
+
+    #[test]
+    fn nexus_bars_match_bridge_windows() {
+        let vmm = default_vmm_with_pci();
+        let vm = vmm.vm.as_kvm().unwrap();
+        let config = NexusConfig {
+            id: "c1".into(),
+            ctrl_size: crate::arch::host_page_size() as u64,
+            shared_size: 2 << 20,
+        };
+        let device = NexusDevice::new(vm, config, PciSBDF::new(0, 0, 1, 0)).unwrap();
+        let alloc = vm.resource_allocator();
+        let low = alloc.mmio32_memory.base()..=alloc.mmio32_memory.end();
+        let high = alloc.mmio64_memory.base()..=alloc.mmio64_memory.end();
+        drop(alloc);
+        assert!(low.contains(&device.regs_addr));
+        assert!(high.contains(&device.ctrl_addr));
+        assert!(high.contains(&device.shared_addr));
     }
 }
